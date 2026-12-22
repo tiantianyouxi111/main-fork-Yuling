@@ -11,8 +11,6 @@ default = ["netease", "kugou", "qq"]
 netease = []
 kugou = []
 qq = ["dep:bytes", "dep:futures-util", "dep:rumqttc", "dep:tokio-tungstenite"]
-bodian = []
-qishui = []
 
 [dependencies]
 bytes = { workspace = true, optional = true }
