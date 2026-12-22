@@ -159,6 +159,7 @@ internal fun HomePage(
                                 LocalEmptyState(
                                     bridge = bridge,
                                     shell = shell,
+                                    bottomInset = playerInset + controlsInset,
                                     onOpenScan = { app.localScanSheetOpen = true },
                                 )
                             } else {
@@ -248,9 +249,31 @@ private fun Guest(bridge: FoliaBridge, resolving: Boolean) {
 }
 
 @Composable
-private fun LocalEmptyState(bridge: FoliaBridge, shell: Shell, onOpenScan: () -> Unit) {
+private fun LocalEmptyState(bridge: FoliaBridge, shell: Shell, bottomInset: androidx.compose.ui.unit.Dp, onOpenScan: () -> Unit) {
     val accent = MaterialTheme.colorScheme.primary
     val running = shell.scan.phase == top.izuna.yuling.bridge.ScanPhase.RUNNING
+    // While a track is loaded, the empty local page doubles as the now-playing lyrics page.
+    if (shell.playback.artSource() != null) {
+        Box(Modifier.fillMaxSize()) {
+            MonetLyrics(bridge, shell.playback, LocalFoliaDark.current, selected = true, active = true, controlsVisible = false)
+            Box(
+                Modifier.align(Alignment.BottomCenter)
+                    .padding(bottom = bottomInset + 6.dp)
+                    .avoidPlayer()
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f), androidx.compose.foundation.shape.CircleShape)
+                    .springPress().clickable(onClick = onOpenScan)
+                    .padding(horizontal = 18.dp, vertical = 9.dp),
+            ) {
+                Text(
+                    if (running) "正在扫描本地音乐…" else "扫描本地音乐",
+                    color = accent,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+        return
+    }
     Box(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 32.dp), contentAlignment = Alignment.Center) {
         Column(
             Modifier.widthIn(max = 320.dp).avoidPlayer(),
