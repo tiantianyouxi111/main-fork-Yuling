@@ -7,20 +7,32 @@ pub struct Tag {
     pub end: usize,
 }
 
-/// Parses `mm:ss.xx`: two or three digit minutes, two digit seconds, a `.` or `:`, then two or three digits.
+/// Parses `mm:ss.xx` and the looser variants found in the wild: `m:ss` without a fraction,
+/// one-digit minutes or seconds, and one to three fraction digits after a `.` or `:`.
 pub fn parse_clock(s: &str) -> Option<f64> {
+    let s = s.trim();
     let (minutes, rest) = s.split_once(':')?;
-    let (seconds, fraction) = rest.split_at_checked(2)?;
-    let fraction = fraction.strip_prefix(['.', ':'])?;
+    let (seconds, fraction) = match rest.find(['.', ':']) {
+        Some(index) => (&rest[..index], Some(&rest[index + 1..])),
+        None => (rest, None),
+    };
     let valid = |part: &str, len: std::ops::RangeInclusive<usize>| {
         len.contains(&part.len()) && part.bytes().all(|b| b.is_ascii_digit())
     };
-    if !valid(minutes, 2..=3) || !valid(seconds, 2..=2) || !valid(fraction, 2..=3) {
+    if !valid(minutes, 1..=3) || !valid(seconds, 1..=2) {
         return None;
     }
 
     let number = |part: &str| part.parse::<f64>().ok();
-    let fraction = number(fraction)? / 10f64.powi(fraction.len() as i32);
+    let fraction = match fraction {
+        Some(part) => {
+            if !valid(part, 1..=3) {
+                return None;
+            }
+            number(part)? / 10f64.powi(part.len() as i32)
+        }
+        None => 0.0,
+    };
     Some(number(minutes)? * 60.0 + number(seconds)? + fraction)
 }
 
@@ -54,4 +66,29 @@ pub fn leading(line: &str) -> Option<(f64, &str)> {
         rest = after;
     }
     Some((time?, rest))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_standard_and_compact_timestamps() {
+        assert_eq!(parse_clock("01:23.45"), Some(83.45));
+        assert_eq!(parse_clock("00:12.5"), Some(12.5));
+        assert_eq!(parse_clock("0:02"), Some(2.0));
+        assert_eq!(parse_clock("0:02:500"), Some(2.5));
+        assert_eq!(parse_clock("100:00.000"), Some(6000.0));
+        assert_eq!(parse_clock("0:2"), Some(2.0));
+        assert_eq!(parse_clock(" 00:02 "), Some(2.0));
+    }
+
+    #[test]
+    fn rejects_non_clocks() {
+        assert_eq!(parse_clock("ti:title"), None);
+        assert_eq!(parse_clock("12"), None);
+        assert_eq!(parse_clock("0:02.1234"), None);
+        assert_eq!(parse_clock("ab:cd"), None);
+        assert_eq!(parse_clock("0:123"), None);
+    }
 }

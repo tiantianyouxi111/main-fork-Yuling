@@ -16,9 +16,32 @@ pub fn lyrics_for(track_path: &Path) -> Option<Lyrics> {
 }
 
 fn sidecar(track_path: &Path) -> Option<Lyrics> {
+    let stem = track_path.file_stem()?.to_string_lossy().into_owned();
+    let directory = track_path.parent()?;
+    let mut siblings: Option<Vec<std::path::PathBuf>> = None;
+    // Exact `<stem>.<ext>` first, then a case-insensitive sibling match (`.LRC` from desktop tools).
+    let mut find = |target_stem: &str, extension: &str| -> Option<std::path::PathBuf> {
+        let direct = track_path.with_file_name(format!("{target_stem}.{extension}"));
+        if direct.is_file() {
+            return Some(direct);
+        }
+        let entries = siblings.get_or_insert_with(|| {
+            fs::read_dir(directory)
+                .map(|entries| entries.filter_map(|entry| entry.ok().map(|entry| entry.path())).collect())
+                .unwrap_or_default()
+        });
+        entries
+            .iter()
+            .find(|path| {
+                path.file_stem().is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case(target_stem))
+                    && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
+            })
+            .cloned()
+    };
     SIDECAR_EXTENSIONS.iter().find_map(|&extension| {
-        let content = read_text(&track_path.with_extension(extension))?;
-        let translation = read_text(&track_path.with_extension(format!("t.{extension}"))).unwrap_or_default();
+        let main = find(&stem, extension)?;
+        let content = read_text(&main)?;
+        let translation = find(&format!("{stem}.t"), extension).and_then(|path| read_text(&path)).unwrap_or_default();
         Some(folia_lyrics::parse_file(extension, &content, &translation)).filter(|lyrics| !lyrics.lines.is_empty())
     })
 }
