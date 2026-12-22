@@ -21,9 +21,13 @@ internal object YulingUpdater {
      * BuildConfig 的 String 是编译期常量，增量构建里旧的空值会被折进字节码 ——
      * 出现过「包里有地址、界面上写未配置」的情况。资源字符串每次都跟着构建重新合并。
      */
+    /** build.gradle.kts 在没传 YULING_UPDATE_SOURCE 时把资源写成 "none" 占位，它不是网址。 */
+    private const val UNSET_SOURCE = "none"
+
     fun source(context: Context): String {
         val fromResource = runCatching { context.getString(R.string.update_source) }.getOrNull().orEmpty()
-        return fromResource.trim()
+        val resource = fromResource.trim().takeUnless { it.equals(UNSET_SOURCE, ignoreCase = true) }.orEmpty()
+        return resource
             .ifBlank { BuildConfig.UPDATE_SOURCE.trim() }
             .ifBlank { FALLBACK_SOURCE }
     }
