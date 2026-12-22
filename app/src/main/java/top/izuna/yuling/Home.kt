@@ -111,7 +111,7 @@ internal fun HomePage(
                         // feed every second re-fetched the whole catalogue and stuttered scrolling.
                         val now = SystemClock.uptimeMillis()
                         val empty = if (tab == "explore") value.explore.isEmpty() else value.cards.isEmpty()
-                        if (empty || now - lastKick >= 60_000L) {
+                        if (tab != "local" && (empty || now - lastKick >= 60_000L)) {
                             lastKick = now
                             bridge.beginHome(tab)
                         }
@@ -122,9 +122,10 @@ internal fun HomePage(
             }
         }
     }
+    val online = tab != "local"
     val signedIn = session.phase == SessionPhase.SIGNED_IN
-    val items = remember(tab, home.cards, home.explore, signedIn) {
-        wallItems(tab, home, signedIn)
+    val items = remember(tab, shell.tracks, home.cards, home.explore, signedIn) {
+        wallItems(tab, shell.tracks, home, signedIn)
     }
     val overlayCovered = LocalPlayerCoversPage.current
     val pageCovered by remember { derivedStateOf { playerProgress.floatValue > .001f } }
@@ -149,10 +150,18 @@ internal fun HomePage(
                     clip = p > 0f
                 }) {
                     CompositionLocalProvider(LocalPlayerCoversPage provides (pageCovered || overlayCovered)) {
-                        if (session.phase != SessionPhase.SIGNED_IN) {
+                        if (online && session.phase != SessionPhase.SIGNED_IN) {
                             Guest(bridge, session.phase == SessionPhase.RESOLVING)
                         } else if (items.isEmpty()) {
-                            Text(bridge.t("home.loadingLibrary"), modifier = Modifier.align(Alignment.Center).padding(24.dp))
+                            if (tab == "local") {
+                                LocalEmptyState(
+                                    bridge = bridge,
+                                    shell = shell,
+                                    onOpenScan = { app.localScanSheetOpen = true },
+                                )
+                            } else {
+                                Text(bridge.t("home.loadingLibrary"), modifier = Modifier.align(Alignment.Center).padding(24.dp))
+                            }
                         } else {
                             val openTile = rememberUpdatedState<(WallItem) -> Unit> { item ->
                                 when (item.kind) {
@@ -184,7 +193,12 @@ internal fun HomePage(
     }
 }
 
-private fun wallItems(tab: String, home: HomeSnapshot, signedIn: Boolean): List<WallItem> {
+private fun wallItems(tab: String, tracks: List<LibraryTrack>, home: HomeSnapshot, signedIn: Boolean): List<WallItem> {
+    if (tab == "local") {
+        return tracks.mapIndexed { index, track ->
+            WallItem(track.id.toString(), track.title, track.artist, track.path, "", "song", index, "")
+        }
+    }
     if (!signedIn) {
         return emptyList()
     }
@@ -228,4 +242,45 @@ private fun Guest(bridge: FoliaBridge, resolving: Boolean) {
     }
 }
 
+@Composable
+private fun LocalEmptyState(bridge: FoliaBridge, shell: Shell, onOpenScan: () -> Unit) {
+    val accent = MaterialTheme.colorScheme.primary
+    val running = shell.scan.phase == top.izuna.yuling.bridge.ScanPhase.RUNNING
+    Box(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 32.dp), contentAlignment = Alignment.Center) {
+        Column(
+            Modifier.widthIn(max = 320.dp).avoidPlayer(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                if (running) "正在扫描本地音乐…" else bridge.t("localMusic.noLocalMusic"),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Medium,
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                if (running) "已扫描 ${shell.scan.dirsScanned} 个目录 · 匹配 ${shell.scan.seen} 个音频"
+                else "支持全盘或指定目录扫描，自动识别音频文件头并过滤过短提示音",
+                modifier = Modifier.widthIn(max = 280.dp),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                lineHeight = 22.sp,
+            )
+            Box(
+                Modifier.padding(top = 4.dp)
+                    .background(accent, androidx.compose.foundation.shape.CircleShape)
+                    .springPress().clickable(onClick = onOpenScan)
+                    .padding(horizontal = 22.dp, vertical = 11.dp),
+            ) {
+                Text(
+                    if (running) "查看扫描进度" else "扫描本地音乐",
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+    }
+}
 

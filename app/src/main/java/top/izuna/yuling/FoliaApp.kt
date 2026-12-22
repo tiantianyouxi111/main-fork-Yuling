@@ -21,9 +21,13 @@ class FoliaApp : Application() {
     internal var homeTab by mutableStateOf("playlists")
         private set
 
+    internal var localScanSheetOpen by mutableStateOf(false)
+
     internal var sourceSheetOpen by mutableStateOf(false)
 
     internal var libraryRevision by mutableIntStateOf(0)
+
+    internal var renamingTrack by mutableStateOf<top.izuna.yuling.bridge.LibraryTrack?>(null)
 
     internal var downloadingTrack by mutableStateOf<top.izuna.yuling.bridge.LibraryTrack?>(null)
 
@@ -37,7 +41,6 @@ class FoliaApp : Application() {
     internal var floatingLyrics: FloatingLyricsController? = null
 
     internal fun selectHomeTab(tab: String) {
-        if (tab == "local") return
         if (homeTab != tab) {
             homeTab = tab
         }
@@ -64,12 +67,7 @@ class FoliaApp : Application() {
         bridge.setPreferGlesLyrics(CrashReporter.shouldPreferGlesLyrics(this))
         CrashReporter.installJvmCrashHandler(this)
         CrashReporter.checkPendingNativeCrash(this)
-        // Local music was removed; older installs that persisted the local tab fall back to playlists.
-        val persistedTab = runCatching { bridge.homeTab() }.getOrDefault("playlists")
-        homeTab = if (persistedTab == "local") "playlists" else persistedTab
-        if (homeTab != persistedTab) {
-            runCatching { bridge.setHomeTab(homeTab) }
-        }
+        homeTab = runCatching { bridge.homeTab() }.getOrDefault("playlists")
         bridge.setSystemLocale(Locale.getDefault().toLanguageTag())
         audioEffects=top.izuna.yuling.audio.AudioEffects(this,bridge) {appearanceVersion++}
         observeNetworkPrefetch()

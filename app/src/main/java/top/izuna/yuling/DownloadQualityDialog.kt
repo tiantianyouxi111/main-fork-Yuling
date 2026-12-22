@@ -399,7 +399,7 @@ internal fun DownloadManagerCard(
                     val statusLabel = when (task.phase) {
                         top.izuna.yuling.bridge.DownloadPhase.QUEUED -> "等待中"
                         top.izuna.yuling.bridge.DownloadPhase.DOWNLOADING -> "下载中…"
-                        top.izuna.yuling.bridge.DownloadPhase.COMPLETED -> "已下载"
+                        top.izuna.yuling.bridge.DownloadPhase.COMPLETED -> "已入本地库"
                         top.izuna.yuling.bridge.DownloadPhase.FAILED -> "失败"
                         top.izuna.yuling.bridge.DownloadPhase.CANCELLED -> "已取消"
                     }
