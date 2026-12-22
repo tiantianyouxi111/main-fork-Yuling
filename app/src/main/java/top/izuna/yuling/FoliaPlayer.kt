@@ -208,7 +208,7 @@ class FoliaPlayer(context: Context, private val bridge: FoliaBridge, looper: Loo
             try {
                 // A pause at the tail usually came from losing audio focus to whatever else is
                 // running, so take it back before resuming or the next track starts silent.
-                AudioFocus.acquire(appContext, bridge)
+                if (!AudioFocus.acquire(appContext, bridge)) return@launch
                 withContext(Dispatchers.IO) { calls.withLock { bridge.next(); bridge.play() } }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
@@ -234,7 +234,7 @@ class FoliaPlayer(context: Context, private val bridge: FoliaBridge, looper: Loo
         if (pausedSince == 0L) { pausedSince = now; return }
         if (now - pausedSince < 1_500L) return
         pausedSince = 0L
-        AudioFocus.acquire(appContext, bridge)
+        if (!AudioFocus.acquire(appContext, bridge)) return
         Log.i(TAG, "resuming a pause nobody asked for at ${snapshot.positionSeconds}s")
         scope.launch {
             try {
@@ -279,7 +279,7 @@ class FoliaPlayer(context: Context, private val bridge: FoliaBridge, looper: Loo
         Log.i(TAG, "transport frozen at ${snapshot.positionSeconds}s; handing off")
         scope.launch {
             try {
-                AudioFocus.acquire(appContext, bridge)
+                if (!AudioFocus.acquire(appContext, bridge)) return@launch
                 withContext(Dispatchers.IO) { calls.withLock { bridge.next(); bridge.play() } }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e

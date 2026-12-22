@@ -1554,7 +1554,8 @@ fun GlowSlider(
             .semantics {
                 if (contentDescription != null) this.contentDescription = contentDescription
                 progressBarRangeInfo = ProgressBarRangeInfo(local, 0f..1f)
-                setProgress { want -> commit(want); true }
+                // 智能强度下 enabled=false；无障碍的 setProgress 仍会被调用，不能绕过禁用态改数值。
+                setProgress { want -> if (!enabled) return@setProgress false; commit(want); true }
             }
             // 左侧喇叭：点一下回到默认值（不按点击位置跳数）
             .pointerInput(enabled, widthPx, defaultValue) {

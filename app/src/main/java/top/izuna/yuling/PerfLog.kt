@@ -3,9 +3,21 @@ package top.izuna.yuling
 
 import android.content.Context
 import android.content.Intent
+import android.hardware.display.DisplayManager
 import android.os.Build
 import android.view.Choreographer
+import android.view.Display
 import java.util.Locale
+
+/** Context.getDisplay() 是 API 30 才有的；minSdk 26 的老机型改走 DisplayManager。 */
+private fun displayRefreshRate(context: Context): Float {
+    val display = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        context.display
+    } else {
+        context.getSystemService(DisplayManager::class.java)?.getDisplay(Display.DEFAULT_DISPLAY)
+    }
+    return display?.refreshRate ?: 0f
+}
 
 internal object PerfLog {
     private val lock = Any()
@@ -41,7 +53,7 @@ internal object PerfLog {
     }
 
     fun start(context: Context) {
-        val rate = context.display?.refreshRate?.takeIf { it > 1f } ?: 60f
+        val rate = displayRefreshRate(context).takeIf { it > 1f } ?: 60f
         synchronized(lock) {
             if (running) return
             targetNs = (1_000_000_000f / rate).toLong().coerceAtLeast(4_000_000L)
@@ -118,7 +130,7 @@ internal object PerfLog {
                 frames / seconds.coerceAtLeast(0.001f), janks * 100f / total, worstNs / 1e6f,
             )
         }
-        val rate = context.display?.refreshRate ?: 0f
+        val rate = displayRefreshRate(context)
         return buildString {
             append("屿灵 v").append(BuildConfig.VERSION_NAME).append(" · 性能日志\n")
             append(Build.MANUFACTURER).append(' ').append(Build.MODEL)

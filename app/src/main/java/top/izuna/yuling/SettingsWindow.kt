@@ -154,9 +154,9 @@ private fun SettingsBody(bridge: FoliaBridge,dark: Boolean,interactive: Boolean)
                     ) {
                         SettingsDetentSlider(
                             title = "自动隐藏延时",
-                            value = app.displaySettings.lyricsAutoHideSeconds.coerceIn(2, 10),
+                            value = app.displaySettings.lyricsAutoHideSeconds.coerceIn(2, 15),
                             min = 2,
-                            max = 10,
+                            max = 15,
                             unit = "秒",
                             dark = dark,
                             onValueChange = app.displaySettings::setLyricsAutoHideDelay,
@@ -192,10 +192,10 @@ private fun SettingsBody(bridge: FoliaBridge,dark: Boolean,interactive: Boolean)
                             )
                             SettingsDetentSlider(
                                 title = "悬浮歌词字号",
-                                value = app.displaySettings.floatingLyricsFontSp.coerceIn(12, 60),
+                                value = app.displaySettings.floatingLyricsFontSp.coerceIn(12, 120),
                                 displayValue = app.displaySettings.floatingLyricsFontSp,
                                 min = 12,
-                                max = 60,
+                                max = 120,
                                 unit = "sp",
                                 dark = dark,
                                 onValueChange = app.displaySettings::setFloatingLyricsFontSize,
