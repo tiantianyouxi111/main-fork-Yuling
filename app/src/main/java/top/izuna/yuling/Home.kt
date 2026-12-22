@@ -228,6 +228,15 @@ private fun Guest(bridge: FoliaBridge, resolving: Boolean) {
                 Text(bridge.t("home.connectFromAvatar"), modifier = Modifier.widthIn(max = 280.dp),
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center, lineHeight = 22.sp)
+                val app = FoliaApp.from(androidx.compose.ui.platform.LocalContext.current)
+                Box(
+                    Modifier.padding(top = 4.dp)
+                        .background(MaterialTheme.colorScheme.primary, androidx.compose.foundation.shape.CircleShape)
+                        .springPress().clickable { app.sourceSheetOpen = true }
+                        .padding(horizontal = 22.dp, vertical = 11.dp),
+                ) {
+                    Text("导入音源", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                }
             }
         }
     }

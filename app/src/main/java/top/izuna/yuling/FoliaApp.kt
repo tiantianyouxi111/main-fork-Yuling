@@ -23,6 +23,8 @@ class FoliaApp : Application() {
 
     internal var localScanSheetOpen by mutableStateOf(false)
 
+    internal var sourceSheetOpen by mutableStateOf(false)
+
     internal var libraryRevision by mutableIntStateOf(0)
 
     internal var renamingTrack by mutableStateOf<top.izuna.yuling.bridge.LibraryTrack?>(null)

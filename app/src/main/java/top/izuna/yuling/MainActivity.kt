@@ -1,4 +1,4 @@
-// Library, player, and the permission gate. Playback position is read from Rust on a timer.
+// Library and player. Playback position is read from Rust on a timer.
 package top.izuna.yuling
 
 import android.Manifest
@@ -209,32 +209,12 @@ private fun FoliaScreen(bridge: FoliaBridge, resumeEpoch: Int) {
         (context as? ComponentActivity)?.configureSystemBars(dark, landscape)
         onDispose { }
     }
-    var storageGranted by remember { mutableStateOf(storageGranted(context)) }
     var notificationsGranted by remember { mutableStateOf(notificationsGranted(context)) }
     LaunchedEffect(resumeEpoch) {
-        storageGranted = storageGranted(context)
         notificationsGranted = notificationsGranted(context)
-    }
-    val storagePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        storageGranted = storageGranted(context)
     }
     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         notificationsGranted = notificationsGranted(context)
-    }
-    if (!storageGranted) {
-        FoliaTheme(bridge,dark) {
-        StoragePermissionScreen(
-            legacy = Build.VERSION.SDK_INT < Build.VERSION_CODES.R,
-            onAllow = {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    openAllFilesAccess(context)
-                } else {
-                    storagePermission.launch(Manifest.permission.READ_EXTERNAL_STORAGE)
-                }
-            },
-        )
-        }
-        return
     }
     val app = FoliaApp.from(context)
     val introStore = remember { context.getSharedPreferences("yuling.intro", android.content.Context.MODE_PRIVATE) }
@@ -410,14 +390,6 @@ private fun idleShell(bridge: FoliaBridge): Shell {
     return Shell(playback, ScanSnapshot(ScanPhase.IDLE, 0, 0, 0, 0, 0, 0, "", "", 0, 0, ""), emptyList())
 }
 
-private fun storageGranted(context: android.content.Context): Boolean {
-    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-        android.os.Environment.isExternalStorageManager()
-    } else {
-        ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
-    }
-}
-
 private fun notificationsGranted(context: android.content.Context): Boolean {
     if (Build.VERSION.SDK_INT < 33) {
         return true
@@ -425,7 +397,7 @@ private fun notificationsGranted(context: android.content.Context): Boolean {
     return ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 }
 
-private fun openAllFilesAccess(context: android.content.Context) {
+internal fun openAllFilesAccess(context: android.content.Context) {
     val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).setData(Uri.parse("package:${context.packageName}"))
     try {
         context.startActivity(intent)

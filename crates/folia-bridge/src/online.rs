@@ -156,6 +156,14 @@ pub(crate) struct OnlineHost {
     login_gate: Arc<tokio::sync::Mutex<()>>,
     sources_ready: SourceReadiness,
     prefetch: Arc<Mutex<PrefetchState>>,
+    source_job: Arc<Mutex<SourceJob>>,
+}
+
+#[derive(Default)]
+struct SourceJob {
+    generation: u64,
+    importing: bool,
+    error_key: String,
 }
 
 impl OnlineHost {
@@ -207,7 +215,81 @@ impl OnlineHost {
             login_gate: Arc::new(tokio::sync::Mutex::new(())),
             sources_ready,
             prefetch: Arc::new(Mutex::new(PrefetchState::default())),
+            source_job: Arc::new(Mutex::new(SourceJob::default())),
         })
+    }
+
+    pub(crate) fn custom_sources(&self) -> folia_omni::lx::SourceSettings {
+        self.omni.custom_sources()
+    }
+
+    pub(crate) fn sources_ready_now(&self) -> bool {
+        self.sources_ready.borrow().is_some()
+    }
+
+    pub(crate) fn source_job(&self) -> (bool, String) {
+        let job = self.source_job.lock();
+        (job.importing, job.error_key.clone())
+    }
+
+    pub(crate) fn finish_source_action(&self, error: Option<String>) {
+        self.source_job.lock().error_key = error.unwrap_or_default();
+    }
+
+    /// Downloads and imports an LX source script off the caller thread; progress is read through `source_job`.
+    pub(crate) fn import_source_url(&self, url: String) {
+        let generation = {
+            let mut job = self.source_job.lock();
+            job.generation = job.generation.wrapping_add(1);
+            job.importing = true;
+            job.error_key.clear();
+            job.generation
+        };
+        let omni = self.omni.clone();
+        let readiness = self.sources_ready.clone();
+        let job = self.source_job.clone();
+        self.runtime.spawn(async move {
+            let result: Result<(), String> = async {
+                await_sources(readiness).await.map_err(|_| "options.sourceErrorStorage".to_owned())?;
+                let before: Vec<String> = omni.custom_sources().scripts.into_iter().map(|s| s.id).collect();
+                omni.import_source_url(&url).await.map_err(|error| error.label_key().to_owned())?;
+                // A freshly imported source is enabled right away; the toggle in the sheet can turn it off again.
+                let fresh: Vec<String> = omni
+                    .custom_sources()
+                    .scripts
+                    .into_iter()
+                    .map(|s| s.id)
+                    .filter(|id| !before.contains(id))
+                    .collect();
+                for id in fresh {
+                    let target = omni.clone();
+                    let _ = tokio::task::spawn_blocking(move || target.enable_source(&id, true)).await;
+                }
+                Ok(())
+            }
+            .await;
+            let mut job = job.lock();
+            if job.generation != generation {
+                return;
+            }
+            job.importing = false;
+            match result {
+                Ok(()) => job.error_key.clear(),
+                Err(key) => job.error_key = key,
+            }
+        });
+    }
+
+    pub(crate) fn set_source_enabled(&self, id: &str, enabled: bool) -> Result<(), String> {
+        self.omni.enable_source(id, enabled).map(|_| ()).map_err(|error| error.label_key().to_owned())
+    }
+
+    pub(crate) fn remove_source(&self, id: &str) -> Result<(), String> {
+        self.omni.remove_source(id).map(|_| ()).map_err(|error| error.label_key().to_owned())
+    }
+
+    pub(crate) fn set_source_only(&self, custom_only: bool) -> Result<(), String> {
+        self.omni.set_custom_source_only(custom_only).map(|_| ()).map_err(|error| error.label_key().to_owned())
     }
 
     pub(crate) fn cover_fetcher(&self) -> Arc<CoverFn> {

@@ -1,7 +1,10 @@
 // Frosted local music scanner sheet: full/custom folder scan, magic-byte probing, duration filter, and live progress.
 package top.izuna.yuling
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
 import android.provider.DocumentsContract
 import androidx.activity.compose.BackHandler
@@ -28,12 +31,17 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import top.izuna.yuling.bridge.FoliaBridge
 import top.izuna.yuling.bridge.ScanPhase
 import top.izuna.yuling.bridge.ScanSnapshot
@@ -57,6 +65,24 @@ internal fun LocalScanSheet(
     val ink = sceneInk(dark)
     val accent = MaterialTheme.colorScheme.primary
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    fun storageAccess(): Boolean = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        Environment.isExternalStorageManager()
+    } else {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+    }
+    var storageOk by remember { mutableStateOf(storageAccess()) }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) storageOk = storageAccess()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val legacyStoragePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        storageOk = storageAccess()
+    }
     var scanAll by remember { mutableStateOf(true) }
     var minDurationSecs by remember { mutableIntStateOf(30) }
     var magicScan by remember { mutableStateOf(true) }
@@ -167,6 +193,29 @@ internal fun LocalScanSheet(
                 }
 
                 WindowGroup("扫描范围", dark) {
+                    if (!storageOk) {
+                        Column(
+                            Modifier.fillMaxWidth().padding(top = 6.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(accent.copy(alpha = 0.09f))
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            WindowText("未授予文件访问权限，扫描可能读不到本地歌曲。", ink, 12, lineHeight = 18)
+                            ScanPill(
+                                label = "去授权",
+                                textColor = accent,
+                                bgColor = accent.copy(alpha = 0.15f),
+                                enabled = !running,
+                            ) {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                    openAllFilesAccess(context)
+                                } else {
+                                    legacyStoragePermission.launch(Manifest.permission.READ_EXTERNAL_STORAGE)
+                                }
+                            }
+                        }
+                    }
                     Row(
                         Modifier.fillMaxWidth().padding(vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),

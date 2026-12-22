@@ -235,6 +235,16 @@ internal fun AppCornerWindows(bridge: FoliaBridge,playerInFront: Boolean,player:
                 )
             }
         }
+        if (app.sourceSheetOpen) {
+            Box(Modifier.fillMaxSize().zIndex(5f)) {
+                CustomSourcesSheet(
+                    bridge = bridge,
+                    frost = frost,
+                    dark = dark,
+                    onDismiss = { app.sourceSheetOpen = false },
+                )
+            }
+        }
         LocalRenameDialog(
             track = app.renamingTrack,
             bridge = bridge,

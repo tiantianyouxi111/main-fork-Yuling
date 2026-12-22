@@ -200,6 +200,27 @@ pub struct PlatformInfo {
     pub login_note: String,
 }
 
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct CustomSourceInfo {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub version: String,
+    pub author: String,
+    pub homepage: String,
+    pub platforms: Vec<String>,
+    pub enabled: bool,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct CustomSourcesSnapshot {
+    pub ready: bool,
+    pub importing: bool,
+    pub error_key: String,
+    pub custom_only: bool,
+    pub sources: Vec<CustomSourceInfo>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum LoginPhase {
     Idle,
@@ -644,6 +665,59 @@ impl FoliaBridge {
                 login_note: self.settings.label(platform.login_note),
             })
             .collect()
+    }
+
+    pub fn custom_sources(&self) -> CustomSourcesSnapshot {
+        let settings = self.online.custom_sources();
+        let (importing, error_key) = self.online.source_job();
+        CustomSourcesSnapshot {
+            ready: self.online.sources_ready_now(),
+            importing,
+            error_key,
+            custom_only: settings.custom_only,
+            sources: settings
+                .scripts
+                .iter()
+                .map(|source| CustomSourceInfo {
+                    id: source.id.clone(),
+                    name: source.metadata.name.clone(),
+                    description: source.metadata.description.clone(),
+                    version: source.metadata.version.clone(),
+                    author: source.metadata.author.clone(),
+                    homepage: source.metadata.homepage.clone(),
+                    platforms: source
+                        .sources
+                        .values()
+                        .map(|platform| {
+                            if platform.name.is_empty() { platform.kind.clone() } else { platform.name.clone() }
+                        })
+                        .collect(),
+                    enabled: settings.enabled.contains(&source.id),
+                })
+                .collect(),
+        }
+    }
+
+    pub fn begin_import_custom_source(&self, url: String) {
+        self.online.import_source_url(url);
+    }
+
+    pub fn set_custom_source_enabled(&self, id: String, enabled: bool) -> CustomSourcesSnapshot {
+        let error = self.online.set_source_enabled(&id, enabled).err();
+        self.online.finish_source_action(error);
+        self.custom_sources()
+    }
+
+    pub fn remove_custom_source(&self, id: String) -> CustomSourcesSnapshot {
+        let error = self.online.remove_source(&id).err();
+        self.online.finish_source_action(error);
+        self.custom_sources()
+    }
+
+    pub fn set_custom_source_only(&self, custom_only: bool) -> CustomSourcesSnapshot {
+        let error = self.online.set_source_only(custom_only).err();
+        self.online.finish_source_action(error);
+        self.custom_sources()
     }
 
     pub fn begin_login(&self, provider: String) {
