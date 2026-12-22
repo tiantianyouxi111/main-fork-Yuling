@@ -27,6 +27,8 @@ internal class CornerNavigation {
     var searchProgress by mutableFloatStateOf(0f)
     var queueOpen by mutableStateOf(false)
     var lyricsMenuOpen by mutableStateOf(false)
+    /** True while the home empty-library page shows the full-screen lyrics. */
+    var homeLyricsActive by mutableStateOf(false)
     var nebbiaChromeHidden by mutableStateOf(false)
     var nebbiaInteraction by mutableIntStateOf(0)
     fun bumpNebbiaInteraction() { nebbiaInteraction++ }

@@ -65,7 +65,7 @@ internal fun MonetLyrics(bridge: FoliaBridge, playback: PlaybackSnapshot, dark: 
     // A palette update is not a new lyric request. Keep the prepared page visible
     // while the existing renderer/ticker repaint their colors in place.
     val context = LocalContext.current
-    val settings = remember(context) { MonetPreferences(context) }
+    val settings = remember(context) { FoliaApp.from(context).monetPreferences }
     val isNebbia = settings.style == "nebbia"
     val isCandy = settings.style == "candy"
     val isHanabi = settings.style == "hanabi"

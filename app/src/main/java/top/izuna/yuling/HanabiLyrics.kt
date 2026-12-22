@@ -588,12 +588,15 @@ internal fun HanabiLyrics(
     onFailure: (String) -> Unit = {},
 ) {
     val owner = remember(playback.trackId, playback.provider, playback.onlineId, playback.path) { playback.artSource()?.owner }
+    var lease by remember { mutableStateOf<LyricStagePool.StageLease?>(null) }
     AndroidView(
         factory = { context ->
             // 池里已有的就是这个键的那块舞台：搬过来接着用，不再重建 WebView。
-            val view = LyricStagePool.obtain(context, LyricStagePool.HANABI) {
+            val held = LyricStagePool.obtain(context, LyricStagePool.HANABI) {
                 HanabiLyricsView(context, bridge)
-            } as HanabiLyricsView
+            }
+            val view = held.view as HanabiLyricsView
+            lease = held
             view.onStatus = onStatus
             view.onFailure = onFailure
             // 复用回来的舞台已经画好了，把上一次的真实状态补报一次（post 到下一轮，不写组合期状态）。
@@ -602,11 +605,21 @@ internal fun HanabiLyrics(
         },
         modifier = modifier,
         onRelease = { view ->
-            view.onStatus = {}
-            view.onFailure = {}
-            view.detachStage()
-            LyricStagePool.stash(LyricStagePool.HANABI, view)
+            val held = lease
+            lease = null
+            if (held != null) {
+                LyricStagePool.release(held) {
+                    view.onStatus = {}
+                    view.onFailure = {}
+                    view.detachStage()
+                }
+            }
         },
-        update = { it.update(owner, playback, options, active) },
+        update = { created ->
+            val held = lease
+            if (held != null && LyricStagePool.isCurrent(held)) {
+                created.update(owner, playback, options, active)
+            }
+        },
     )
 }

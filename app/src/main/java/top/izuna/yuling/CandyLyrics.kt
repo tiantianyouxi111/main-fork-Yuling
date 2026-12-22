@@ -710,12 +710,15 @@ internal fun CandyLyrics(
     onFailure: (String) -> Unit = {},
 ) {
     var view by remember { mutableStateOf<CandyLyricsView?>(null) }
+    var lease by remember { mutableStateOf<LyricStagePool.StageLease?>(null) }
     AndroidView(
         factory = { context ->
             // 池里已有的就是这个键的那块舞台：搬过来接着用，不再重建 WebView。
-            val created = LyricStagePool.obtain(context, LyricStagePool.CANDY) {
+            val held = LyricStagePool.obtain(context, LyricStagePool.CANDY) {
                 CandyLyricsView(context, bridge)
-            } as CandyLyricsView
+            }
+            val created = held.view as CandyLyricsView
+            lease = held
             created.onStatus = onStatus
             created.onFailure = onFailure
             view = created
@@ -723,16 +726,25 @@ internal fun CandyLyrics(
         },
         modifier = modifier,
         onRelease = { created ->
-            created.onStatus = {}
-            created.onFailure = {}
-            created.detachStage()
-            LyricStagePool.stash(LyricStagePool.CANDY, created)
+            val held = lease
+            lease = null
+            if (held != null) {
+                LyricStagePool.release(held) {
+                    created.onStatus = {}
+                    created.onFailure = {}
+                    created.detachStage()
+                }
+            }
             if (view === created) view = null
         },
         update = { created ->
-            created.onStatus = onStatus
-            created.onFailure = onFailure
-            created.update(playback.artSource()?.owner, playback, options, active)
+            // 舞台已经被后来的宿主搬走时，旧页面不再推送状态（否则会把新宿主推成黑屏）。
+            val held = lease
+            if (held != null && LyricStagePool.isCurrent(held)) {
+                created.onStatus = onStatus
+                created.onFailure = onFailure
+                created.update(playback.artSource()?.owner, playback, options, active)
+            }
         },
     )
     DisposableEffect(Unit) {

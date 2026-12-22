@@ -19,9 +19,18 @@ internal object LyricStagePool {
     const val CANDY = "candy"
     const val HANABI = "hanabi"
 
+    /**
+     * 一次挂载对池化舞台的租约。舞台是全进程单实例：两个页面先后挂载时，
+     * 后挂载的一方拿到新租约，旧页面之后才发生的 onRelease 不得把新宿主正在用的舞台
+     * detach / 藏回角落（否则新宿主黑屏，或旧页面的回调继续推状态给舞台）。
+     */
+    class StageLease internal constructor(val key: String, val view: View, internal val id: Long)
+
     private var host: FrameLayout? = null
     private var hostActivity: Activity? = null
     private val stages = LinkedHashMap<String, View>()
+    private val leases = HashMap<String, Long>()
+    private var leaseSerial = 0L
 
     private fun activityOf(context: Context): Activity? {
         var cursor: Context = context
@@ -59,15 +68,30 @@ internal object LyricStagePool {
     }
 
     /** 页面要显示舞台：从池里取（第一次才真建），并先从旧父容器上摘下来。 */
-    fun obtain(context: Context, key: String, create: () -> View): View {
+    fun obtain(context: Context, key: String, create: () -> View): StageLease {
         ensureHost(context)
         val view = stages.getOrPut(key) { create() }
         (view.parent as? ViewGroup)?.removeView(view)
-        return view
+        val id = ++leaseSerial
+        leases[key] = id
+        return StageLease(key, view, id)
+    }
+
+    fun isCurrent(lease: StageLease): Boolean = leases[lease.key] == lease.id
+
+    /**
+     * 页面离开了：只有仍持有当前租约时才收尾（停播报状态 + 藏回角落）；
+     * 租约已被后来的宿主取代时什么都不做。
+     */
+    fun release(lease: StageLease, detach: () -> Unit) {
+        if (!isCurrent(lease)) return
+        leases.remove(lease.key)
+        detach()
+        stash(lease.key, lease.view)
     }
 
     /** 页面离开了：舞台挂回角落，不销毁。 */
-    fun stash(key: String, view: View) {
+    private fun stash(key: String, view: View) {
         (view.parent as? ViewGroup)?.removeView(view)
         // 没有藏身处（Activity 正在销毁、addContentView 失败过）时不能就这么走人：
         // 这时 view 已经离开页面，又没人收留，就成了游离对象 —— 还在池里，但不在任何窗口树里，
@@ -98,6 +122,7 @@ internal object LyricStagePool {
     fun has(key: String) = stages.containsKey(key)
 
     fun drop(key: String) {
+        leases.remove(key)
         val view = stages.remove(key) ?: return
         (view.parent as? ViewGroup)?.removeView(view)
         when (view) {
@@ -119,6 +144,7 @@ internal object LyricStagePool {
             }
         }
         stages.clear()
+        leases.clear()
         host?.let { (it.parent as? ViewGroup)?.removeView(it) }
         host = null
         hostActivity = null

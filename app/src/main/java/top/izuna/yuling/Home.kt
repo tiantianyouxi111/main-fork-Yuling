@@ -252,8 +252,20 @@ private fun Guest(bridge: FoliaBridge, resolving: Boolean) {
 private fun LocalEmptyState(bridge: FoliaBridge, shell: Shell, bottomInset: androidx.compose.ui.unit.Dp, onOpenScan: () -> Unit) {
     val accent = MaterialTheme.colorScheme.primary
     val running = shell.scan.phase == top.izuna.yuling.bridge.ScanPhase.RUNNING
+    val navigation = LocalCornerNavigation.current
+    val app = FoliaApp.from(androidx.compose.ui.platform.LocalContext.current)
     // While a track is loaded, the empty local page doubles as the now-playing lyrics page.
-    if (shell.playback.artSource() != null) {
+    // The full-screen player page takes over while it is open, so only one lyric renderer
+    // owns the stage at a time.
+    val showLyrics = shell.playback.artSource() != null && navigation?.insideAlbum != true
+    if (showLyrics) {
+        androidx.compose.runtime.DisposableEffect(navigation) {
+            navigation?.homeLyricsActive = true
+            onDispose {
+                if (navigation?.homeLyricsActive == true) navigation.homeLyricsActive = false
+                if (app.lyricsSettingsOpen) app.lyricsSettingsOpen = false
+            }
+        }
         Box(Modifier.fillMaxSize()) {
             MonetLyrics(bridge, shell.playback, LocalFoliaDark.current, selected = true, active = true, controlsVisible = false)
             Box(

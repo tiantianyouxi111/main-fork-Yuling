@@ -25,6 +25,12 @@ class FoliaApp : Application() {
 
     internal var sourceSheetOpen by mutableStateOf(false)
 
+    /** 本地空库歌词页音乐条上的「歌词设置」面板开关。 */
+    internal var lyricsSettingsOpen by mutableStateOf(false)
+
+    /** 歌词偏好全局单例，播放页菜单与音乐条弹出的设置面板共用同一份状态。 */
+    internal val monetPreferences: MonetPreferences by lazy { MonetPreferences(this) }
+
     internal var libraryRevision by mutableIntStateOf(0)
 
     internal var renamingTrack by mutableStateOf<top.izuna.yuling.bridge.LibraryTrack?>(null)

@@ -27,6 +27,7 @@ internal fun PlayerLyricsPage(
     val owner = playback.artSource()?.owner
     val navigation = LocalCornerNavigation.current
     val wallLyricsOpen = !open && navigation?.insideAlbum == true
+    val homeLyricsShown = !open && navigation?.homeLyricsActive == true
     var retained by remember(owner) { mutableStateOf(false) }
     var prepared by remember(owner, retained) { mutableStateOf(false) }
     val currentOpen by rememberUpdatedState(open)
@@ -61,11 +62,11 @@ internal fun PlayerLyricsPage(
         }
     }
 
-    LaunchedEffect(owner, open, preload, foreground, wallLyricsOpen) {
-        if (wallLyricsOpen || !foreground) retained = false
+    LaunchedEffect(owner, open, preload, foreground, wallLyricsOpen, homeLyricsShown) {
+        if (wallLyricsOpen || homeLyricsShown || !foreground) retained = false
         else if (owner != null && (open || preload)) retained = true
     }
-    if (wallLyricsOpen || (!open && !retained)) return
+    if (wallLyricsOpen || homeLyricsShown || (!open && !retained)) return
 
     // Keep only the current song's prepared page. Hidden pages neither receive touches
     // nor run their rendering loop once preparation finishes.

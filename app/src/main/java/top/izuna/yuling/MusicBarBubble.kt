@@ -23,6 +23,7 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.drawscope.clipRect
 import kotlin.math.roundToInt
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
@@ -38,6 +39,7 @@ import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
@@ -99,6 +101,7 @@ internal fun MusicBarBubble(
     action: (() -> Unit) -> Unit, dockLeft: Boolean, lyrics: BubbleLyricsState,
 ) {
     val gate = LocalGripGate.current
+    val app = FoliaApp.from(LocalContext.current)
     val viewport = LocalLyricsViewport.current
     val navigation = LocalCornerNavigation.current
     val lyricsStyle = LyricsStyleStore.ensureLoaded(LocalContext.current)
@@ -295,7 +298,7 @@ internal fun MusicBarBubble(
                 onToggle = { interaction++; onToggle() },
                 onNext = { interaction++; action { bridge.next() } },
                 lyricsLabel = bridge.t("localMusic.lyrics"), previewText = previewText, hasIssue = issueText != null,
-                modifier = Modifier.musicBarIdleTimeout(expanded && !queueOpen && !reflowing && !lyricsHeld && !pressed && !seekHeld && !playback.loading, interaction) { onExpanded(false) }
+                modifier = Modifier.musicBarIdleTimeout(expanded && !queueOpen && !reflowing && !lyricsHeld && !pressed && !seekHeld && !playback.loading && !app.lyricsSettingsOpen, interaction) { onExpanded(false) }
                     .then(recover),
             )
         }
@@ -346,6 +349,10 @@ private fun BubblePlayerPanel(
 ) {
     val colors = MaterialTheme.colorScheme
     val navigation = LocalCornerNavigation.current
+    val app = FoliaApp.from(LocalContext.current)
+    // Shown on the home empty-library lyrics page: the settings entry sits directly above the
+    // play/pause key, horizontally centred on it, without overlapping the queue or title.
+    val showLyricsSettings = navigation?.homeLyricsActive == true && !inLyricsPage && fusion.value < .5f
     val backLabel = "返回"
     val playing = playback.state == TransportState.PLAYING || (playback.loading && playback.state != TransportState.PAUSED)
     val hasTrack = playback.queueLength > 0
@@ -390,6 +397,27 @@ private fun BubblePlayerPanel(
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (credits.isNotEmpty()) Text(credits, color = colors.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (showLyricsSettings) {
+                val settingsOpen = app.lyricsSettingsOpen
+                Box(
+                    Modifier.size(36.dp)
+                        .clip(CircleShape)
+                        .background(if (settingsOpen) colors.primary.copy(alpha = 0.16f) else colors.onSurface.copy(alpha = 0.06f))
+                        .springPress().clickable(enabled = enabled, role = Role.Button, onClickLabel = "歌词设置") {
+                            app.lyricsSettingsOpen = true
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Image(
+                        painterResource(R.drawable.lyrics_settings),
+                        contentDescription = "歌词设置",
+                        modifier = Modifier.size(18.dp),
+                        colorFilter = ColorFilter.tint(if (settingsOpen) colors.primary else colors.onSurfaceVariant),
+                    )
+                }
+                // Pins the button's centre exactly on the play/pause key's centre axis.
+                Spacer(Modifier.width(2.dp))
             }
             Box(
                 Modifier.size(36.dp)

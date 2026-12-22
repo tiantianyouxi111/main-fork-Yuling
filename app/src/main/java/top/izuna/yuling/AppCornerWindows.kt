@@ -128,7 +128,7 @@ internal fun AppCornerWindows(bridge: FoliaBridge,playerInFront: Boolean,player:
     LaunchedEffect(playerInFront) { if(playerInFront) requested=null }
     LaunchedEffect(navigation.searchOpen) { if (navigation.searchOpen) requested = null }
     LaunchedEffect(requested) { if (requested != null) navigation.closeSearch() }
-    SideEffect {navigation.modalOpen=(owner!=null && !playerInFront) || navigation.searchOpen}
+    SideEffect {navigation.modalOpen=(owner!=null && !playerInFront) || navigation.searchOpen || app.lyricsSettingsOpen}
     PinMusicBarSide(owner != null || requested != null || settingsPressed || navigation.searchOpen)
     BackHandler(owner!=null && !playerInFront){requested=null}
     CompositionLocalProvider(LocalCornerNavigation provides navigation) {
@@ -260,6 +260,15 @@ internal fun AppCornerWindows(bridge: FoliaBridge,playerInFront: Boolean,player:
                     frost = frost,
                     dark = dark,
                     onDismiss = { app.sourceSheetOpen = false },
+                )
+            }
+        }
+        if (app.lyricsSettingsOpen) {
+            Box(Modifier.fillMaxSize().zIndex(5f)) {
+                LyricsSettingsSheet(
+                    frost = frost,
+                    dark = dark,
+                    onDismiss = { app.lyricsSettingsOpen = false },
                 )
             }
         }

@@ -285,23 +285,8 @@ internal class MonetPreferences(context: Context) {
 
 @Composable
 internal fun BoxScope.MonetMenu(settings: MonetPreferences, dark: Boolean, frost: FrostBackdrop) {
-    val options = settings.value
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     var open by remember { mutableStateOf(false) }
     var pressed by remember { mutableStateOf(false) }
-    var importing by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) scope.launch {
-            importing = true
-            error = null
-            try { settings.importPortrait(context, uri) }
-            catch (e: CancellationException) { throw e }
-            catch (_: Exception) { error = "无法读取这张图片，请重新选择。" }
-            finally { importing = false }
-        }
-    }
     val motion = remember { CornerMotion(bottomOrigin = true) }
     val frame = remember { mutableIntStateOf(0) }
     var geometry by remember { mutableIntStateOf(0) }
@@ -368,15 +353,44 @@ internal fun BoxScope.MonetMenu(settings: MonetPreferences, dark: Boolean, frost
                 }
             }, onPressed = { pressed = it }, onGeometryChanged = { Snapshot.withoutReadObservation { geometry++ } },
             onClick = { open = !open }) {
-            // A glass bubble has no Material Surface to supply its content colour.
-            CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
-                val style = settings.style
-                val isNebbia = style == "nebbia"
-                val isCandy = style == "candy"
-                val isHanabi = style == "hanabi"
-                val nebbia = settings.nebbia
-                val candy = settings.candy
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            LyricsSettingsContent(settings = settings, onClose = { open = false })
+
+        }
+    }
+}
+
+
+/** 「歌词设置」面板内容：播放页悬浮菜单与音乐条弹出的设置面板共用。 */
+@Composable
+internal fun LyricsSettingsContent(
+    settings: MonetPreferences,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val options = settings.value
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var importing by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) scope.launch {
+            importing = true
+            error = null
+            try { settings.importPortrait(context, uri) }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { error = "无法读取这张图片，请重新选择。" }
+            finally { importing = false }
+        }
+    }
+    // A glass bubble has no Material Surface to supply its content colour.
+    CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
+        val style = settings.style
+        val isNebbia = style == "nebbia"
+        val isCandy = style == "candy"
+        val isHanabi = style == "hanabi"
+        val nebbia = settings.nebbia
+        val candy = settings.candy
+        Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     LyricsStylePicker(style) { settings.updateStyle(it) }
                     val app = FoliaApp.from(LocalContext.current)
                     LyricsCardGroup("桌面歌词") {
@@ -434,7 +448,7 @@ internal fun BoxScope.MonetMenu(settings: MonetPreferences, dark: Boolean, frost
                         LyricsFooterActions(
                             resetEnabled = true,
                             onReset = { settings.updateNebbia(settings.nebbiaDefaults) },
-                            onDone = { open = false },
+                            onDone = onClose,
                         )
                     } else if (isHanabi) {
                         val hanabi = settings.hanabi
@@ -508,7 +522,7 @@ internal fun BoxScope.MonetMenu(settings: MonetPreferences, dark: Boolean, frost
                             LyricsFooterActions(
                                 resetEnabled = true,
                                 onReset = { settings.updateHanabi(settings.hanabiDefaults) },
-                                onDone = { open = false },
+                                onDone = onClose,
                             )
                         }
                     } else if (isCandy) {
@@ -545,7 +559,7 @@ internal fun BoxScope.MonetMenu(settings: MonetPreferences, dark: Boolean, frost
                         LyricsFooterActions(
                             resetEnabled = true,
                             onReset = { settings.updateCandy(settings.candyDefaults) },
-                            onDone = { open = false },
+                            onDone = onClose,
                         )
                     } else {
                         LyricsCardGroup("排版与频谱") {
@@ -617,12 +631,10 @@ internal fun BoxScope.MonetMenu(settings: MonetPreferences, dark: Boolean, frost
                         LyricsFooterActions(
                             resetEnabled = !importing,
                             onReset = { settings.update(settings.defaults) },
-                            onDone = { open = false },
+                            onDone = onClose,
                         )
                     }
                 }
-            }
-        }
     }
 }
 
