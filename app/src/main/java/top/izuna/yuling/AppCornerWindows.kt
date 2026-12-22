@@ -202,37 +202,14 @@ internal fun AppCornerWindows(bridge: FoliaBridge,playerInFront: Boolean,player:
                         onGeometryChanged={Snapshot.withoutReadObservation {layoutSignal++}},
                         onClick={if(!inputHidden) requested=if(requested==name) null else name},
                     ) {
-                        if(right) SettingsContents(bridge,dark,requested==owner)
+                        if(right) SettingsContents(bridge,dark,requested==owner,onOpenSearch={
+                            requested=null
+                            navigation.closeSearch()
+                            navigation.openSearch(navigation.homeSearchSession ?: fallbackSearchSession)
+                        })
                         else AccountContents(bridge,session,dark,avatar,requested==owner,onDismiss={requested=null})
                     }
                 }
-            }
-        }
-        // Search entry sits immediately left of the settings gear on the home page.
-        val showSearchButton = !playerInFront && owner != "settings" && requested != "settings" &&
-            !navigation.expanded && !navigation.lyricsRequested && !navigation.searchOpen
-        if (showSearchButton) {
-            val ink = sceneInk(dark)
-            Box(
-                Modifier.align(Alignment.TopEnd)
-                    .offset(
-                        x = -(rightAnchor.floatValue + CORNER_BUTTON_DIAMETER + 8f).dp,
-                        y = topAnchor.floatValue.dp,
-                    )
-                    .zIndex(1.5f)
-                    .size(CORNER_BUTTON_DIAMETER.dp)
-                    .clip(CircleShape)
-                    .frostedBackdrop(frost, dark)
-                    .semantics { contentDescription = "搜索歌曲" }
-                    .springPress()
-                    .clickable(role = Role.Button) {
-                        requested = null
-                        navigation.closeSearch()
-                        navigation.openSearch(navigation.homeSearchSession ?: fallbackSearchSession)
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                SearchGlyph(ink, Modifier.size(21.dp))
             }
         }
         // The moving card physically occludes the corners. Only its uncovered surroundings

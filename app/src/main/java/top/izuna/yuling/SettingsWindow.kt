@@ -52,12 +52,12 @@ import kotlin.math.roundToInt
 
 /** Settings typography and spacing are independent of the spatial scene's small atlas labels. */
 @Composable
-internal fun SettingsContents(bridge: FoliaBridge, dark: Boolean, interactive: Boolean) {
-    SettingsBody(bridge,dark,interactive)
+internal fun SettingsContents(bridge: FoliaBridge, dark: Boolean, interactive: Boolean, onOpenSearch: () -> Unit = {}) {
+    SettingsBody(bridge,dark,interactive,onOpenSearch)
 }
 
 @Composable
-private fun SettingsBody(bridge: FoliaBridge,dark: Boolean,interactive: Boolean) {
+private fun SettingsBody(bridge: FoliaBridge,dark: Boolean,interactive: Boolean,onOpenSearch: () -> Unit) {
     val activity = LocalContext.current as? android.app.Activity
     val app=FoliaApp.from(LocalContext.current)
     val engine=app.audioEffects
@@ -76,6 +76,22 @@ private fun SettingsBody(bridge: FoliaBridge,dark: Boolean,interactive: Boolean)
     val languages=remember {listOf("system" to "跟随系统","zh-CN" to "简体中文","zh-TW" to "繁體中文","en" to "English","in" to "Bahasa Indonesia","vi" to "Tiếng Việt")}
     val ink=sceneInk(dark)
     val accent=MaterialTheme.colorScheme.primary
+    Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+    // Song search entry, kept at the top of the settings window.
+    val searchSource=remember {MutableInteractionSource()}
+    Row(Modifier.fillMaxWidth().height(52.dp)
+        .background(MaterialTheme.colorScheme.onSurface.copy(alpha=.045f),RoundedCornerShape(18.dp))
+        .semantics {contentDescription="搜索歌曲"}
+        .springPress().clickable(interactionSource=searchSource,indication=null,role=Role.Button,onClick=onOpenSearch)
+        .padding(horizontal=16.dp),
+        verticalAlignment=Alignment.CenterVertically,
+        horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+        Box(Modifier.size(30.dp).background(accent.copy(alpha=.13f),RoundedCornerShape(10.dp)),contentAlignment=Alignment.Center) {
+            SearchGlyph(accent,Modifier.size(15.dp))
+        }
+        WindowText("搜索歌曲",ink,15,FontWeight.Medium,lineHeight=22,modifier=Modifier.weight(1f),maxLines=1,softWrap=false,overflow=TextOverflow.Ellipsis)
+        WindowText("当前主页 / 全网",ink.copy(alpha=.45f),12,lineHeight=18)
+    }
     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(12.dp),verticalAlignment=Alignment.Top) {
         Column(Modifier.width(72.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
             sections.forEach {(id,label)->
@@ -263,6 +279,7 @@ private fun SettingsBody(bridge: FoliaBridge,dark: Boolean,interactive: Boolean)
                 )
             }
         }
+    }
     }
 }
 
