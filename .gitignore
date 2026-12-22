@@ -22,3 +22,6 @@ key.properties
 # Rust / native intermediates
 *.so
 !app/src/main/jniLibs/**/*.so
+
+# Kotlin Gradle plugin session dir
+.kotlin/
