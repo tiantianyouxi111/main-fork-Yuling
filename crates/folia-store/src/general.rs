@@ -30,11 +30,13 @@ pub enum HomeTab {
     Explore,
     Albums,
     Local,
+    /// Imported LX source scripts managed on their own home page.
+    Custom,
 }
 
 impl HomeTab {
     pub fn is_online(self) -> bool {
-        self != HomeTab::Local
+        !matches!(self, HomeTab::Local | HomeTab::Custom)
     }
 }
 

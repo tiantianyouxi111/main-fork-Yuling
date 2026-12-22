@@ -114,7 +114,8 @@ internal fun SpatialSearchBubble(
     LaunchedEffect(open) {
         if (open) {
             query = ""
-            scope = SearchScope.CURRENT
+            // Empty home wall (local library / custom sources) goes straight to online search.
+            scope = if (items.isEmpty()) SearchScope.ONLINE else SearchScope.CURRENT
         } else {
             keyboard?.hide()
         }

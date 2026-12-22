@@ -111,7 +111,7 @@ internal fun HomePage(
                         // feed every second re-fetched the whole catalogue and stuttered scrolling.
                         val now = SystemClock.uptimeMillis()
                         val empty = if (tab == "explore") value.explore.isEmpty() else value.cards.isEmpty()
-                        if (tab != "local" && (empty || now - lastKick >= 60_000L)) {
+                        if (tab != "local" && tab != "custom" && (empty || now - lastKick >= 60_000L)) {
                             lastKick = now
                             bridge.beginHome(tab)
                         }
@@ -150,7 +150,9 @@ internal fun HomePage(
                     clip = p > 0f
                 }) {
                     CompositionLocalProvider(LocalPlayerCoversPage provides (pageCovered || overlayCovered)) {
-                        if (online && session.phase != SessionPhase.SIGNED_IN) {
+                        if (tab == "custom") {
+                            CustomSourcesPage(bridge, bottomInset = playerInset + controlsInset)
+                        } else if (online && session.phase != SessionPhase.SIGNED_IN) {
                             Guest(bridge, session.phase == SessionPhase.RESOLVING)
                         } else if (items.isEmpty()) {
                             if (tab == "local") {
@@ -194,6 +196,9 @@ internal fun HomePage(
 }
 
 private fun wallItems(tab: String, tracks: List<LibraryTrack>, home: HomeSnapshot, signedIn: Boolean): List<WallItem> {
+    if (tab == "custom") {
+        return emptyList()
+    }
     if (tab == "local") {
         return tracks.mapIndexed { index, track ->
             WallItem(track.id.toString(), track.title, track.artist, track.path, "", "song", index, "")

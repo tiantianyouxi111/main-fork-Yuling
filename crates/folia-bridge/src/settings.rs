@@ -69,6 +69,7 @@ impl SettingsHost {
             HomeTab::Explore => "explore",
             HomeTab::Albums => "albums",
             HomeTab::Local => "local",
+            HomeTab::Custom => "custom",
         }
         .to_owned()
     }
@@ -79,6 +80,7 @@ impl SettingsHost {
             "explore" => HomeTab::Explore,
             "albums" => HomeTab::Albums,
             "local" => HomeTab::Local,
+            "custom" => HomeTab::Custom,
             _ => HomeTab::Playlist,
         };
         self.save_general()

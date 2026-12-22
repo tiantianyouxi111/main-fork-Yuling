@@ -56,6 +56,7 @@ internal fun AccountContents(
 ) {
     val app = FoliaApp.from(LocalContext.current)
     val isLocalMode = app.homeTab == "local"
+    val isCustomMode = app.homeTab == "custom"
     val ink = sceneInk(dark)
     val accent = MaterialTheme.colorScheme.primary
     val scope = rememberCoroutineScope()
@@ -156,7 +157,20 @@ internal fun AccountContents(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            if (isLocalMode) {
+            if (isCustomMode) {
+                Box(
+                    Modifier.size(52.dp).clip(RoundedCornerShape(52.dp * .3f)).background(accent.copy(alpha = .13f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Canvas(Modifier.size(24.dp)) {
+                        scale(size.width / 24f, size.height / 24f, Offset.Zero) { drawSceneGlyph(SceneGlyph.Music, accent) }
+                    }
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    WindowText("自定义音源", ink, 20, FontWeight.SemiBold, lineHeight = 28, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                    WindowText("当前正在使用自定义音源", ink.copy(alpha = .58f), 13, lineHeight = 20, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                }
+            } else if (isLocalMode) {
                 LocalMusicAvatar(dark, accent)
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     WindowText("本地音乐", ink, 20, FontWeight.SemiBold, lineHeight = 28, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
@@ -206,7 +220,7 @@ internal fun AccountContents(
         }
     }
 
-    if (session.phase == SessionPhase.RESOLVING && !isLocalMode) {
+    if (session.phase == SessionPhase.RESOLVING && !isLocalMode && !isCustomMode) {
         SceneLoading(dark)
     }
 
@@ -259,6 +273,61 @@ internal fun AccountContents(
             }
         }
 
+        // Custom LX sources behave like local music: a selectable home source, managed separately.
+        val sourceInteraction = remember { MutableInteractionSource() }
+        Row(
+            Modifier.fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(if (isCustomMode) accent.copy(alpha = .11f) else Color.Transparent)
+                .springPress().clickable(interactionSource = sourceInteraction, indication = null, role = Role.Button) {
+                    error = null
+                    provider = null
+                    bridge.cancelLogin()
+                    app.selectHomeTab("custom")
+                    onDismiss()
+                }
+                .padding(horizontal = 8.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                Modifier.size(38.dp).clip(RoundedCornerShape(38.dp * .3f)).background(accent.copy(alpha = .13f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Canvas(Modifier.size(20.dp)) {
+                    scale(size.width / 24f, size.height / 24f, Offset.Zero) { drawSceneGlyph(SceneGlyph.Music, accent) }
+                }
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                WindowText(
+                    "自定义音源",
+                    if (isCustomMode) accent else ink,
+                    15,
+                    if (isCustomMode) FontWeight.SemiBold else FontWeight.Medium,
+                    lineHeight = 22,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                WindowText(
+                    if (isCustomMode) "当前来源" else "粘贴链接导入音源脚本",
+                    ink.copy(alpha = .55f),
+                    12,
+                    lineHeight = 18,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (isCustomMode) {
+                SourceCheckMark(accent)
+            }
+            AccountAction(SceneGlyph.Open, "管理自定义音源", dark) {
+                onDismiss()
+                app.sourceSheetOpen = true
+            }
+        }
+
         if (platforms.isEmpty() && error == null) {
             Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { SceneLoading(dark) }
         }
@@ -266,7 +335,7 @@ internal fun AccountContents(
         orderedPlatforms.forEach { p ->
             val account = accountsByProvider[p.id]
             val isSignedIn = account != null
-            val isCurrent = !isLocalMode && session.phase == SessionPhase.SIGNED_IN && session.provider == p.id
+            val isCurrent = !isLocalMode && !isCustomMode && session.phase == SessionPhase.SIGNED_IN && session.provider == p.id
             val isLoggingOut = logoutPending == p.id
             val rowInteraction = remember(p.id) { MutableInteractionSource() }
             Row(
@@ -358,52 +427,6 @@ internal fun AccountContents(
             }
         }
 
-        // Custom LX sources: imported by link, used first when resolving playback URLs.
-        val sourceInteraction = remember { MutableInteractionSource() }
-        Row(
-            Modifier.fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .springPress().clickable(interactionSource = sourceInteraction, indication = null, role = Role.Button) {
-                    onDismiss()
-                    app.sourceSheetOpen = true
-                }
-                .padding(horizontal = 8.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Box(
-                Modifier.size(38.dp).clip(RoundedCornerShape(38.dp * .3f)).background(accent.copy(alpha = .13f)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Canvas(Modifier.size(20.dp)) {
-                    scale(size.width / 24f, size.height / 24f, Offset.Zero) { drawSceneGlyph(SceneGlyph.Music, accent) }
-                }
-            }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                WindowText(
-                    "自定义音源",
-                    ink,
-                    15,
-                    FontWeight.Medium,
-                    lineHeight = 22,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                WindowText(
-                    "粘贴链接导入音源脚本",
-                    ink.copy(alpha = .55f),
-                    12,
-                    lineHeight = 18,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Canvas(Modifier.size(16.dp)) {
-                scale(size.width / 24f, size.height / 24f, Offset.Zero) { drawSceneGlyph(SceneGlyph.Open, ink.copy(alpha = .55f)) }
-            }
-        }
     }
 
     if (provider != null) {

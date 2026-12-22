@@ -32,6 +32,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
@@ -56,52 +57,13 @@ internal fun CustomSourcesSheet(
     onDismiss: () -> Unit,
 ) {
     val ink = sceneInk(dark)
-    val accent = MaterialTheme.colorScheme.primary
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var snapshot by remember {
-        mutableStateOf(
-            CustomSourcesSnapshot(ready = false, importing = false, errorKey = "", customOnly = false, sources = emptyList())
-        )
-    }
-    var url by remember { mutableStateOf("") }
-    var notice by remember { mutableStateOf<String?>(null) }
-    var acting by remember { mutableStateOf(false) }
-    var confirmDelete by remember { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(bridge) {
-        while (isActive) {
-            snapshot = withContext(Dispatchers.IO) {
-                runCatching { bridge.customSources() }.getOrDefault(snapshot)
-            }
-            delay(250)
-        }
-    }
-    LaunchedEffect(confirmDelete) {
-        val pending = confirmDelete ?: return@LaunchedEffect
-        delay(3_000)
-        if (confirmDelete == pending) confirmDelete = null
-    }
-
-    val apply: (() -> CustomSourcesSnapshot) -> Unit = { block ->
-        scope.launch {
-            acting = true
-            notice = null
-            val next = withContext(Dispatchers.IO) { runCatching(block).getOrNull() }
-            if (next != null) snapshot = next
-            acting = false
-        }
-    }
-
     BackHandler(onBack = onDismiss)
-
     val surfaceBg = if (frost != null) {
         Modifier.frostedBackdrop(frost, dark)
     } else {
         Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh)
     }
     val borderStroke = if (dark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.08f)
-
     Box(
         Modifier.fillMaxSize()
             .background(Color.Black.copy(alpha = 0.34f))
@@ -152,201 +114,273 @@ internal fun CustomSourcesSheet(
                     }
                 }
             }
+            CustomSourceManagerContent(
+                bridge = bridge,
+                dark = dark,
+                modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+            )
+        }
+    }
+}
 
+/** The custom sources home page: same import/manage controls, shown as the selected source. */
+@Composable
+internal fun CustomSourcesPage(bridge: FoliaBridge, bottomInset: Dp) {
+    val dark = LocalFoliaDark.current
+    val ink = sceneInk(dark)
+    Box(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 20.dp), contentAlignment = Alignment.TopCenter) {
+        Column(
+            Modifier.widthIn(max = 520.dp).fillMaxWidth()
+                .padding(top = 68.dp, bottom = bottomInset + 16.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            WindowText("自定义音源", ink, 22, FontWeight.SemiBold, lineHeight = 28)
+            WindowText(
+                "播放时优先用已启用的自定义音源解析；可在左上角「账户」里切换回本地音乐或在线平台。",
+                ink.copy(alpha = 0.55f),
+                12,
+                lineHeight = 18,
+            )
+            CustomSourceManagerContent(bridge = bridge, dark = dark)
+            Spacer(Modifier.height(8.dp))
+        }
+    }
+}
+
+@Composable
+private fun CustomSourceManagerContent(
+    bridge: FoliaBridge,
+    dark: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val ink = sceneInk(dark)
+    val accent = MaterialTheme.colorScheme.primary
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var snapshot by remember {
+        mutableStateOf(
+            CustomSourcesSnapshot(ready = false, importing = false, errorKey = "", customOnly = false, sources = emptyList())
+        )
+    }
+    var url by remember { mutableStateOf("") }
+    var notice by remember { mutableStateOf<String?>(null) }
+    var acting by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(bridge) {
+        while (isActive) {
+            snapshot = withContext(Dispatchers.IO) {
+                runCatching { bridge.customSources() }.getOrDefault(snapshot)
+            }
+            delay(250)
+        }
+    }
+    LaunchedEffect(confirmDelete) {
+        val pending = confirmDelete ?: return@LaunchedEffect
+        delay(3_000)
+        if (confirmDelete == pending) confirmDelete = null
+    }
+
+    val apply: (() -> CustomSourcesSnapshot) -> Unit = { block ->
+        scope.launch {
+            acting = true
+            notice = null
+            val next = withContext(Dispatchers.IO) { runCatching(block).getOrNull() }
+            if (next != null) snapshot = next
+            acting = false
+        }
+    }
+
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        WindowGroup(bridge.t("options.sourceImportUrl"), dark) {
             Column(
-                Modifier.weight(1f, fill = false)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                WindowGroup(bridge.t("options.sourceImportUrl"), dark) {
-                    Column(
-                        Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Row(
-                            Modifier.fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(ink.copy(alpha = 0.06f))
-                                .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            BasicTextField(
-                                value = url,
-                                onValueChange = { url = it; if (notice != null) notice = null },
-                                enabled = !snapshot.importing,
-                                singleLine = true,
-                                cursorBrush = SolidColor(accent),
-                                textStyle = TextStyle(
-                                    color = ink,
-                                    fontSize = 14.sp,
-                                    lineHeight = 20.sp,
-                                    fontWeight = FontWeight.Medium,
-                                ),
-                                modifier = Modifier.weight(1f).semantics {
-                                    contentDescription = bridge.t("options.sourcePasteUrl")
-                                },
-                                decorationBox = { inner ->
-                                    Box {
-                                        if (url.isEmpty()) {
-                                            WindowText(
-                                                bridge.t("options.sourceUrlPlaceholder"),
-                                                ink.copy(alpha = 0.4f),
-                                                14,
-                                                lineHeight = 20,
-                                                maxLines = 1,
-                                                softWrap = false,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                        inner()
-                                    }
-                                },
-                            )
-                            if (url.isNotEmpty() && !snapshot.importing) {
-                                Box(
-                                    Modifier.size(22.dp)
-                                        .clip(CircleShape)
-                                        .background(ink.copy(alpha = 0.10f))
-                                        .semantics { contentDescription = "清空链接" }
-                                        .springPress().clickable(role = Role.Button) { url = ""; notice = null },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Canvas(Modifier.size(11.dp)) {
-                                        scale(size.width / 24f, size.height / 24f, Offset.Zero) {
-                                            drawSceneGlyph(SceneGlyph.Close, ink.copy(alpha = 0.7f))
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            SourcePill(
-                                label = bridge.t("options.sourcePasteUrl"),
-                                textColor = accent,
-                                bgColor = accent.copy(alpha = 0.13f),
-                                enabled = !snapshot.importing,
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                val text = readClipboardLink(context)
-                                if (text.isNullOrEmpty()) {
-                                    notice = bridge.t("options.sourceClipboardEmpty")
-                                } else {
-                                    url = text
-                                    notice = null
-                                }
-                            }
-                            val importing = snapshot.importing
-                            val canImport = !importing && snapshot.ready && url.isNotBlank()
-                            SourcePill(
-                                label = if (importing) bridge.t("options.sourceWorking") else bridge.t("options.sourceImportButton"),
-                                textColor = if (canImport || importing) Color.White else ink.copy(alpha = 0.45f),
-                                bgColor = if (canImport || importing) accent else ink.copy(alpha = 0.08f),
-                                enabled = canImport,
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                val link = url.trim()
-                                notice = null
-                                snapshot = snapshot.copy(importing = true, errorKey = "")
-                                bridge.beginImportCustomSource(link)
-                            }
-                        }
-
-                        WindowText(bridge.t("options.sourceUrlHint"), ink.copy(alpha = 0.56f), 12, lineHeight = 17)
-                        WindowText(bridge.t("options.sourceImportHint"), ink.copy(alpha = 0.56f), 12, lineHeight = 17)
-
-                        val failure = notice ?: snapshot.errorKey.takeIf { it.isNotBlank() }?.let { bridge.t(it) }
-                        if (!failure.isNullOrBlank()) {
-                            WindowText(failure, MaterialTheme.colorScheme.error, 12, lineHeight = 17)
-                        }
-                    }
-                }
-
-                WindowGroup(bridge.t("options.customSources"), dark) {
-                    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                        when {
-                            !snapshot.ready -> Row(
-                                Modifier.fillMaxWidth().padding(vertical = 14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                SceneLoading(dark)
-                                WindowText(bridge.t("options.sourceWorking"), ink.copy(alpha = 0.6f), 13, lineHeight = 19)
-                            }
-                            snapshot.sources.isEmpty() -> WindowText(
-                                bridge.t("options.sourceEmpty"),
-                                ink.copy(alpha = 0.56f),
-                                13,
-                                lineHeight = 19,
-                                modifier = Modifier.padding(vertical = 12.dp),
-                            )
-                            else -> snapshot.sources.forEachIndexed { index, source ->
-                                if (index > 0) {
-                                    Box(
-                                        Modifier.fillMaxWidth().height(1.dp)
-                                            .background(ink.copy(alpha = 0.07f))
+                Row(
+                    Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(ink.copy(alpha = 0.06f))
+                        .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    BasicTextField(
+                        value = url,
+                        onValueChange = { url = it; if (notice != null) notice = null },
+                        enabled = !snapshot.importing,
+                        singleLine = true,
+                        cursorBrush = SolidColor(accent),
+                        textStyle = TextStyle(
+                            color = ink,
+                            fontSize = 14.sp,
+                            lineHeight = 20.sp,
+                            fontWeight = FontWeight.Medium,
+                        ),
+                        modifier = Modifier.weight(1f).semantics {
+                            contentDescription = bridge.t("options.sourcePasteUrl")
+                        },
+                        decorationBox = { inner ->
+                            Box {
+                                if (url.isEmpty()) {
+                                    WindowText(
+                                        bridge.t("options.sourceUrlPlaceholder"),
+                                        ink.copy(alpha = 0.4f),
+                                        14,
+                                        lineHeight = 20,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
-                                SourceRow(
-                                    bridge = bridge,
-                                    source = source,
-                                    ink = ink,
-                                    accent = accent,
-                                    enabled = !acting && !snapshot.importing,
-                                    confirmingDelete = confirmDelete == source.id,
-                                    onToggle = { checked ->
-                                        apply { bridge.setCustomSourceEnabled(source.id, checked) }
-                                    },
-                                    onDelete = {
-                                        if (confirmDelete != source.id) {
-                                            confirmDelete = source.id
-                                        } else {
-                                            confirmDelete = null
-                                            apply { bridge.removeCustomSource(source.id) }
-                                        }
-                                    },
-                                )
+                                inner()
+                            }
+                        },
+                    )
+                    if (url.isNotEmpty() && !snapshot.importing) {
+                        Box(
+                            Modifier.size(22.dp)
+                                .clip(CircleShape)
+                                .background(ink.copy(alpha = 0.10f))
+                                .semantics { contentDescription = "清空链接" }
+                                .springPress().clickable(role = Role.Button) { url = ""; notice = null },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Canvas(Modifier.size(11.dp)) {
+                                scale(size.width / 24f, size.height / 24f, Offset.Zero) {
+                                    drawSceneGlyph(SceneGlyph.Close, ink.copy(alpha = 0.7f))
+                                }
                             }
                         }
                     }
                 }
 
-                WindowGroup(null, dark) {
-                    Row(
-                        Modifier.fillMaxWidth().heightIn(min = 64.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SourcePill(
+                        label = bridge.t("options.sourcePasteUrl"),
+                        textColor = accent,
+                        bgColor = accent.copy(alpha = 0.13f),
+                        enabled = !snapshot.importing,
+                        modifier = Modifier.weight(1f),
                     ) {
-                        Column(
-                            Modifier.weight(1f).padding(vertical = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(3.dp),
-                        ) {
-                            WindowText(bridge.t("options.sourceCustomOnly"), ink, 15, FontWeight.Medium, lineHeight = 22)
-                            WindowText(
-                                bridge.t("options.sourceCustomOnlyHint"),
-                                ink.copy(alpha = 0.55f),
-                                12,
-                                lineHeight = 18,
+                        val text = readClipboardLink(context)
+                        if (text.isNullOrEmpty()) {
+                            notice = bridge.t("options.sourceClipboardEmpty")
+                        } else {
+                            url = text
+                            notice = null
+                        }
+                    }
+                    val importing = snapshot.importing
+                    val canImport = !importing && snapshot.ready && url.isNotBlank()
+                    SourcePill(
+                        label = if (importing) bridge.t("options.sourceWorking") else bridge.t("options.sourceImportButton"),
+                        textColor = if (canImport || importing) Color.White else ink.copy(alpha = 0.45f),
+                        bgColor = if (canImport || importing) accent else ink.copy(alpha = 0.08f),
+                        enabled = canImport,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        val link = url.trim()
+                        notice = null
+                        snapshot = snapshot.copy(importing = true, errorKey = "")
+                        bridge.beginImportCustomSource(link)
+                    }
+                }
+
+                WindowText(bridge.t("options.sourceUrlHint"), ink.copy(alpha = 0.56f), 12, lineHeight = 17)
+                WindowText(bridge.t("options.sourceImportHint"), ink.copy(alpha = 0.56f), 12, lineHeight = 17)
+
+                val failure = notice ?: snapshot.errorKey.takeIf { it.isNotBlank() }?.let { bridge.t(it) }
+                if (!failure.isNullOrBlank()) {
+                    WindowText(failure, MaterialTheme.colorScheme.error, 12, lineHeight = 17)
+                }
+            }
+        }
+
+        WindowGroup(bridge.t("options.customSources"), dark) {
+            Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                when {
+                    !snapshot.ready -> Row(
+                        Modifier.fillMaxWidth().padding(vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        SceneLoading(dark)
+                        WindowText(bridge.t("options.sourceWorking"), ink.copy(alpha = 0.6f), 13, lineHeight = 19)
+                    }
+                    snapshot.sources.isEmpty() -> WindowText(
+                        bridge.t("options.sourceEmpty"),
+                        ink.copy(alpha = 0.56f),
+                        13,
+                        lineHeight = 19,
+                        modifier = Modifier.padding(vertical = 12.dp),
+                    )
+                    else -> snapshot.sources.forEachIndexed { index, source ->
+                        if (index > 0) {
+                            Box(
+                                Modifier.fillMaxWidth().height(1.dp)
+                                    .background(ink.copy(alpha = 0.07f))
                             )
                         }
-                        GlassSwitch(
-                            checked = snapshot.customOnly,
-                            onCheckedChange = { checked ->
-                                if (!acting) apply { bridge.setCustomSourceOnly(checked) }
+                        SourceRow(
+                            bridge = bridge,
+                            source = source,
+                            ink = ink,
+                            accent = accent,
+                            enabled = !acting && !snapshot.importing,
+                            confirmingDelete = confirmDelete == source.id,
+                            onToggle = { checked ->
+                                apply { bridge.setCustomSourceEnabled(source.id, checked) }
                             },
-                            enabled = !acting && snapshot.ready,
-                            modifier = Modifier.semantics { contentDescription = bridge.t("options.sourceCustomOnly") },
+                            onDelete = {
+                                if (confirmDelete != source.id) {
+                                    confirmDelete = source.id
+                                } else {
+                                    confirmDelete = null
+                                    apply { bridge.removeCustomSource(source.id) }
+                                }
+                            },
                         )
                     }
                 }
             }
         }
+
+        WindowGroup(null, dark) {
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 64.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(
+                    Modifier.weight(1f).padding(vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    WindowText(bridge.t("options.sourceCustomOnly"), ink, 15, FontWeight.Medium, lineHeight = 22)
+                    WindowText(
+                        bridge.t("options.sourceCustomOnlyHint"),
+                        ink.copy(alpha = 0.55f),
+                        12,
+                        lineHeight = 18,
+                    )
+                }
+                GlassSwitch(
+                    checked = snapshot.customOnly,
+                    onCheckedChange = { checked ->
+                        if (!acting) apply { bridge.setCustomSourceOnly(checked) }
+                    },
+                    enabled = !acting && snapshot.ready,
+                    modifier = Modifier.semantics { contentDescription = bridge.t("options.sourceCustomOnly") },
+                )
+            }
+        }
+
     }
 }
 

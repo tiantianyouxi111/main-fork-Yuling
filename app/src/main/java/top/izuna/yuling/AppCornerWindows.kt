@@ -38,7 +38,9 @@ import kotlin.math.*
 internal fun AppCornerWindows(bridge: FoliaBridge,playerInFront: Boolean,player: @Composable ()->Unit,modifier: Modifier = Modifier,content: @Composable ()->Unit) {
     val app = FoliaApp.from(LocalContext.current)
     app.appearanceVersion
+    val context = LocalContext.current
     val isLocalMode = app.homeTab == "local"
+    val isCustomMode = app.homeTab == "custom"
     val frost=rememberFrostBackdrop();val dark=LocalFoliaDark.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val session by produceState(SessionSnapshot(SessionPhase.RESOLVING,"","","",""),bridge,lifecycle) {
@@ -59,6 +61,23 @@ internal fun AppCornerWindows(bridge: FoliaBridge,playerInFront: Boolean,player:
         }
     }
     val navigation=remember {CornerNavigation()}
+    val searchScope=rememberCoroutineScope()
+    // Session used when the home wall has no spatial items (local empty state, custom sources, guest).
+    val fallbackSearchSession=remember(bridge) {
+        SearchSession(
+            items=emptyList(),playingKey=null,scopeTitle="当前主页",
+            onJumpToIndex={},onActivateItem={},
+            onPlayOnline={tracks,index->
+                if(AudioFocus.acquire(context,bridge)) {
+                    PlaybackIntent.userPlaying()
+                    searchScope.launch {
+                        withContext(Dispatchers.IO) { runCatching { bridge.playTracks(tracks,index) } }
+                        PlaybackService.requestRefresh()
+                    }
+                }
+            },
+        )
+    }
     val viewport = LocalLyricsViewport.current
     // Keep absolute anchors alive across viewport changes; the attached gear reads
     // the very same card pose as MusicBar, so it cannot lag behind a second animator.
@@ -166,7 +185,7 @@ internal fun AppCornerWindows(bridge: FoliaBridge,playerInFront: Boolean,player:
                         dockWidth=(if(right) buttonSize else CORNER_BUTTON_DIAMETER).dp,
                         dockHeight=(if(right) buttonSize else CORNER_BUTTON_DIAMETER).dp,
                         dockGlyphSize=if(right) 21.dp else null,
-                        dockGlyph=if(isLocalMode) SceneGlyph.Music else SceneGlyph.User,
+                        dockGlyph=if(isLocalMode || isCustomMode) SceneGlyph.Music else SceneGlyph.User,
                         dockGlassAlpha=if(right) 1f+(LandscapeCardGlassAlpha-1f)*f else 1f,
                         dockFrost=if(right && f>0f) navigation.cardFrost else null,
                         dockFrostWeight=if(right) f else 0f,
@@ -176,8 +195,8 @@ internal fun AppCornerWindows(bridge: FoliaBridge,playerInFront: Boolean,player:
                         secondaryEnabled=if(right) navigation.playAllExpanded&&owner==null&&f<=0f else !inputHidden&&navigation.expanded&&owner==null,
                         onSecondaryPressed={if(right) playAllPressed=it else backPressed=it},
                         onSecondary=if(right) navigation::playAll else navigation::back,
-                        avatar=if(right || isLocalMode) null else avatar,
-                        label=if(right) "设置" else if(isLocalMode) "本地音乐" else "用户账户",
+                        avatar=if(right || isLocalMode || isCustomMode) null else avatar,
+                        label=if(right) "设置" else if(isLocalMode) "本地音乐" else if(isCustomMode) "自定义音源" else "用户账户",
                         title=if(right) "设置" else "账户",
                         onPressed={if(right) settingsPressed=it else accountPressed=it},
                         onGeometryChanged={Snapshot.withoutReadObservation {layoutSignal++}},
@@ -189,6 +208,31 @@ internal fun AppCornerWindows(bridge: FoliaBridge,playerInFront: Boolean,player:
                 }
             }
         }
+        // Search entry sits immediately left of the settings gear on the home page.
+        val showSearchButton = !playerInFront && owner == null && requested == null &&
+            !navigation.expanded && !navigation.lyricsRequested && !navigation.searchOpen
+        if (showSearchButton) {
+            val ink = sceneInk(dark)
+            Box(
+                Modifier.align(Alignment.TopEnd)
+                    .padding(
+                        top = topAnchor.floatValue.dp,
+                        end = (rightAnchor.floatValue + CORNER_BUTTON_DIAMETER + 8f).dp,
+                    )
+                    .size(CORNER_BUTTON_DIAMETER.dp)
+                    .clip(CircleShape)
+                    .frostedBackdrop(frost, dark)
+                    .semantics { contentDescription = "搜索歌曲" }
+                    .springPress()
+                    .clickable(role = Role.Button) {
+                        navigation.closeSearch()
+                        navigation.openSearch(navigation.homeSearchSession ?: fallbackSearchSession)
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                SearchGlyph(ink, Modifier.size(21.dp))
+            }
+        }
         // The moving card physically occludes the corners. Only its uncovered surroundings
         // swallow new touches during travel. At rest the corner sheets can cover the mini bar.
         Box(Modifier.fillMaxSize().zIndex(if(playerInFront || navigation.queueOpen) 3f else 0f)) {
@@ -197,26 +241,21 @@ internal fun AppCornerWindows(bridge: FoliaBridge,playerInFront: Boolean,player:
             })
             player()
         }
-        // One unified search bubble: rests as the top-center home pill at zIndex 0,
-        // and elevates above all corner capsules while morphing open or closed.
-        val searchSession = if (navigation.searchOpen) navigation.searchSession else (navigation.searchSession ?: navigation.homeSearchSession)
-        val showHomePill = navigation.homeSearchSession != null && !navigation.expanded && !navigation.lyricsRequested
-        if (searchSession != null && (showHomePill || navigation.searchOpen || navigation.searchProgress > 0.001f)) {
-            val activeSearch = if (navigation.searchOpen) (navigation.searchSession ?: searchSession) else searchSession
-            val searchElevated = navigation.searchOpen || navigation.searchProgress > 0.001f
-            Box(Modifier.fillMaxSize().zIndex(if (searchElevated) 4f else 0f)) {
+        // One unified search bubble: opened from the corner search button, above all corner capsules.
+        val searchSession = if (navigation.searchOpen) (navigation.searchSession ?: fallbackSearchSession) else navigation.searchSession
+        if (searchSession != null && (navigation.searchOpen || navigation.searchProgress > 0.001f)) {
+            val activeSearch = searchSession
+            Box(Modifier.fillMaxSize().zIndex(4f)) {
                 SpatialSearchBubble(
                     open = navigation.searchOpen,
-                    showRestingPill = showHomePill,
+                    showRestingPill = false,
                     bridge = bridge,
                     items = activeSearch.items,
                     playingKey = activeSearch.playingKey,
                     scopeTitle = activeSearch.scopeTitle,
                     dark = dark,
                     backdrop = frost,
-                    onOpenHome = {
-                        navigation.homeSearchSession?.let { navigation.openSearch(it) }
-                    },
+                    onOpenHome = {},
                     onDismiss = { navigation.closeSearch() },
                     onProgress = { navigation.searchProgress = it },
                     onJumpToIndex = activeSearch.onJumpToIndex,
