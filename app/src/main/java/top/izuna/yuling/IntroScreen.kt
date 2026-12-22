@@ -69,7 +69,7 @@ import kotlin.math.hypot
 import kotlin.math.min
 
 private val introPoints = listOf(
-    "本地与在线曲库，收在同一个书架",
+    "在线歌单、搜索与自定义音源，收在同一个书架",
     "逐字歌词，跟着你唱到哪里",
     "队列可回溯，下载可批量，听歌有统计",
 )

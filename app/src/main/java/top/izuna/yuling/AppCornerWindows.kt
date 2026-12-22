@@ -38,7 +38,6 @@ import kotlin.math.*
 internal fun AppCornerWindows(bridge: FoliaBridge,playerInFront: Boolean,player: @Composable ()->Unit,modifier: Modifier = Modifier,content: @Composable ()->Unit) {
     val app = FoliaApp.from(LocalContext.current)
     app.appearanceVersion
-    val isLocalMode = app.homeTab == "local"
     val frost=rememberFrostBackdrop();val dark=LocalFoliaDark.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val session by produceState(SessionSnapshot(SessionPhase.RESOLVING,"","","",""),bridge,lifecycle) {
@@ -166,7 +165,7 @@ internal fun AppCornerWindows(bridge: FoliaBridge,playerInFront: Boolean,player:
                         dockWidth=(if(right) buttonSize else CORNER_BUTTON_DIAMETER).dp,
                         dockHeight=(if(right) buttonSize else CORNER_BUTTON_DIAMETER).dp,
                         dockGlyphSize=if(right) 21.dp else null,
-                        dockGlyph=if(isLocalMode) SceneGlyph.Music else SceneGlyph.User,
+                        dockGlyph=SceneGlyph.User,
                         dockGlassAlpha=if(right) 1f+(LandscapeCardGlassAlpha-1f)*f else 1f,
                         dockFrost=if(right && f>0f) navigation.cardFrost else null,
                         dockFrostWeight=if(right) f else 0f,
@@ -176,8 +175,8 @@ internal fun AppCornerWindows(bridge: FoliaBridge,playerInFront: Boolean,player:
                         secondaryEnabled=if(right) navigation.playAllExpanded&&owner==null&&f<=0f else !inputHidden&&navigation.expanded&&owner==null,
                         onSecondaryPressed={if(right) playAllPressed=it else backPressed=it},
                         onSecondary=if(right) navigation::playAll else navigation::back,
-                        avatar=if(right || isLocalMode) null else avatar,
-                        label=if(right) "设置" else if(isLocalMode) "本地音乐" else "用户账户",
+                        avatar=if(right) null else avatar,
+                        label=if(right) "设置" else "用户账户",
                         title=if(right) "设置" else "账户",
                         onPressed={if(right) settingsPressed=it else accountPressed=it},
                         onGeometryChanged={Snapshot.withoutReadObservation {layoutSignal++}},
@@ -225,16 +224,6 @@ internal fun AppCornerWindows(bridge: FoliaBridge,playerInFront: Boolean,player:
                 )
             }
         }
-        if (app.localScanSheetOpen) {
-            Box(Modifier.fillMaxSize().zIndex(5f)) {
-                LocalScanSheet(
-                    bridge = bridge,
-                    frost = frost,
-                    dark = dark,
-                    onDismiss = { app.localScanSheetOpen = false },
-                )
-            }
-        }
         if (app.sourceSheetOpen) {
             Box(Modifier.fillMaxSize().zIndex(5f)) {
                 CustomSourcesSheet(
@@ -245,17 +234,6 @@ internal fun AppCornerWindows(bridge: FoliaBridge,playerInFront: Boolean,player:
                 )
             }
         }
-        LocalRenameDialog(
-            track = app.renamingTrack,
-            bridge = bridge,
-            frost = frost,
-            dark = dark,
-            onDismiss = { app.renamingTrack = null },
-            onRenamed = {
-                app.renamingTrack = null
-                app.libraryRevision++
-            },
-        )
         BatchDownloadSheet(
             request = app.batchDownload,
             bridge = bridge,

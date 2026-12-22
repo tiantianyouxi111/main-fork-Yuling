@@ -55,7 +55,6 @@ internal fun AccountContents(
     onDismiss: () -> Unit = {},
 ) {
     val app = FoliaApp.from(LocalContext.current)
-    val isLocalMode = app.homeTab == "local"
     val ink = sceneInk(dark)
     val accent = MaterialTheme.colorScheme.primary
     val scope = rememberCoroutineScope()
@@ -156,13 +155,7 @@ internal fun AccountContents(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            if (isLocalMode) {
-                LocalMusicAvatar(dark, accent)
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    WindowText("本地音乐", ink, 20, FontWeight.SemiBold, lineHeight = 28, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-                    WindowText("当前正在浏览设备本地曲库", ink.copy(alpha = .58f), 13, lineHeight = 20, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-                }
-            } else if (session.phase == SessionPhase.SIGNED_IN) {
+            if (session.phase == SessionPhase.SIGNED_IN) {
                 AccountAvatar(avatar, dark)
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     WindowText(
@@ -199,66 +192,19 @@ internal fun AccountContents(
                         lineHeight = 28,
                     )
                     if (session.phase == SessionPhase.SIGNED_OUT) {
-                        WindowText("选择本地音乐或登录在线平台", ink.copy(alpha = .58f), 13, lineHeight = 20)
+                        WindowText("登录在线平台以同步歌单与搜索", ink.copy(alpha = .58f), 13, lineHeight = 20)
                     }
                 }
             }
         }
     }
 
-    if (session.phase == SessionPhase.RESOLVING && !isLocalMode) {
+    if (session.phase == SessionPhase.RESOLVING) {
         SceneLoading(dark)
     }
 
-    // Unified source switcher: Local Music + all online platforms (switch without logging out).
+    // Unified source switcher: online platforms (switch without logging out).
     WindowGroup("曲库来源", dark) {
-        val localInteraction = remember { MutableInteractionSource() }
-        Row(
-            Modifier.fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .background(if (isLocalMode) accent.copy(alpha = .11f) else Color.Transparent)
-                .springPress().clickable(interactionSource = localInteraction, indication = null, role = Role.Button) {
-                    error = null
-                    provider = null
-                    bridge.cancelLogin()
-                    app.selectHomeTab("local")
-                    onDismiss()
-                }
-                .padding(horizontal = 8.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            LocalMusicMark(dark, accent)
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                WindowText(
-                    "本地音乐",
-                    if (isLocalMode) accent else ink,
-                    15,
-                    if (isLocalMode) FontWeight.SemiBold else FontWeight.Medium,
-                    lineHeight = 22,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                WindowText(
-                    if (isLocalMode) "当前来源" else "设备本地音频文件",
-                    ink.copy(alpha = .55f),
-                    12,
-                    lineHeight = 18,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (isLocalMode) {
-                SourceCheckMark(accent)
-            }
-            AccountAction(SceneGlyph.Folder, "扫描本地音乐与目录管理", dark) {
-                onDismiss()
-                app.localScanSheetOpen = true
-            }
-        }
-
         if (platforms.isEmpty() && error == null) {
             Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { SceneLoading(dark) }
         }
@@ -266,7 +212,7 @@ internal fun AccountContents(
         orderedPlatforms.forEach { p ->
             val account = accountsByProvider[p.id]
             val isSignedIn = account != null
-            val isCurrent = !isLocalMode && session.phase == SessionPhase.SIGNED_IN && session.provider == p.id
+            val isCurrent = session.phase == SessionPhase.SIGNED_IN && session.provider == p.id
             val isLoggingOut = logoutPending == p.id
             val rowInteraction = remember(p.id) { MutableInteractionSource() }
             Row(
@@ -498,38 +444,6 @@ private fun PlatformMark(platform: PlatformInfo, dark: Boolean, side: Dp = 38.dp
                 FontWeight.SemiBold,
                 lineHeight = (side.value * .63f).toInt(),
             )
-        }
-    }
-}
-
-@Composable
-private fun LocalMusicMark(dark: Boolean, accent: Color, side: Dp = 38.dp) {
-    Box(
-        Modifier.size(side)
-            .clip(RoundedCornerShape(side * .3f))
-            .background(accent.copy(alpha = .14f)),
-        contentAlignment = Alignment.Center,
-    ) {
-        Canvas(Modifier.size(side * .54f)) {
-            scale(size.width / 24f, size.height / 24f, Offset.Zero) {
-                drawSceneGlyph(SceneGlyph.Music, accent)
-            }
-        }
-    }
-}
-
-@Composable
-private fun LocalMusicAvatar(dark: Boolean, accent: Color) {
-    Box(
-        Modifier.size(60.dp)
-            .clip(CircleShape)
-            .background(accent.copy(alpha = .14f)),
-        contentAlignment = Alignment.Center,
-    ) {
-        Canvas(Modifier.size(26.dp)) {
-            scale(size.width / 24f, size.height / 24f, Offset.Zero) {
-                drawSceneGlyph(SceneGlyph.Music, accent)
-            }
         }
     }
 }
