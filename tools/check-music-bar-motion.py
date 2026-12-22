@@ -31,8 +31,8 @@ classpath = os.pathsep.join(jars)
 with tempfile.TemporaryDirectory(prefix='folia-collection-motion-') as output:
     subprocess.run([java, '-cp', classpath, 'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler',
                     '-no-stdlib', '-no-reflect', '-jvm-target', '17', '-classpath', classpath, '-d', output,
-                    'app/src/main/java/io/github/techuouo520/folia/MusicBarMotion.kt',
-                    'app/src/main/java/io/github/techuouo520/folia/MusicBarGeometry.kt',
+                    'app/src/main/java/top/izuna/yuling/MusicBarMotion.kt',
+                    'app/src/main/java/top/izuna/yuling/MusicBarGeometry.kt',
                     'tools/spatial-tests/MusicBarMotionTest.kt'], check=True)
     subprocess.run([java, '-cp', output + os.pathsep + classpath,
-                    'io.github.techuouo520.folia.MusicBarMotionTestKt'], check=True)
+                    'top.izuna.yuling.MusicBarMotionTestKt'], check=True)

@@ -31,8 +31,8 @@ classpath = os.pathsep.join(jars)
 with tempfile.TemporaryDirectory(prefix='folia-cover-mipmaps-') as output:
     subprocess.run([java, '-cp', classpath, 'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler',
                     '-no-stdlib', '-no-reflect', '-jvm-target', '17', '-classpath', classpath, '-d', output,
-                    'app/src/main/java/io/github/techuouo520/folia/spatial/DailySpatialMipmaps.kt',
-                    'app/src/main/java/io/github/techuouo520/folia/spatial/DailySpatialPixels.kt',
+                    'app/src/main/java/top/izuna/yuling/spatial/DailySpatialMipmaps.kt',
+                    'app/src/main/java/top/izuna/yuling/spatial/DailySpatialPixels.kt',
                     'tools/spatial-tests/CoverMipmapsTest.kt'], check=True)
     subprocess.run([java, '-cp', output + os.pathsep + classpath,
-                    'io.github.techuouo520.folia.spatial.CoverMipmapsTestKt'], check=True)
+                    'top.izuna.yuling.spatial.CoverMipmapsTestKt'], check=True)

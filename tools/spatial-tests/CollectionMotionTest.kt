@@ -1,6 +1,6 @@
-package io.github.techuouo520.folia.spatial
+package top.izuna.yuling.spatial
 
-import io.github.techuouo520.folia.MotionKernel
+import top.izuna.yuling.MotionKernel
 import kotlin.math.abs
 
 fun main() {

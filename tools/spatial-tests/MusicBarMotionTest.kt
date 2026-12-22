@@ -1,4 +1,4 @@
-package io.github.techuouo520.folia
+package top.izuna.yuling
 import kotlin.math.abs
 fun main() {
     for(hz in listOf(60,90,120)) {

@@ -33,10 +33,10 @@ with tempfile.TemporaryDirectory(prefix='folia-collection-motion-') as output:
     build_motion_library(output)
     subprocess.run([java, '-cp', classpath, 'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler',
                     '-no-stdlib', '-no-reflect', '-jvm-target', '17', '-classpath', classpath, '-d', output,
-                    'app/src/main/java/io/github/techuouo520/folia/MotionKernel.kt',
-                    'app/src/main/java/io/github/techuouo520/folia/CornerMotion.kt',
-                    'app/src/main/java/io/github/techuouo520/folia/GripEstimator.kt',
+                    'app/src/main/java/top/izuna/yuling/MotionKernel.kt',
+                    'app/src/main/java/top/izuna/yuling/CornerMotion.kt',
+                    'app/src/main/java/top/izuna/yuling/GripEstimator.kt',
                     'tools/spatial-tests/GripDockTest.kt',
                     'tools/spatial-tests/CornerMotionTest.kt'], check=True)
     subprocess.run([java, '-Djava.library.path=' + output, '-cp', output + os.pathsep + classpath,
-                    'io.github.techuouo520.folia.CornerMotionTestKt'], check=True)
+                    'top.izuna.yuling.CornerMotionTestKt'], check=True)

@@ -1,4 +1,4 @@
-package io.github.techuouo520.folia
+package top.izuna.yuling
 import kotlin.math.abs
 
 private fun closeTo(a: Float,b: Float,epsilon: Float=.001f) = check(abs(a-b)<epsilon) {"$a != $b"}

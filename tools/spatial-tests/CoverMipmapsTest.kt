@@ -1,4 +1,4 @@
-package io.github.techuouo520.folia.spatial
+package top.izuna.yuling.spatial
 
 fun main() {
     val layout = DailySpatialMipmaps(768)
