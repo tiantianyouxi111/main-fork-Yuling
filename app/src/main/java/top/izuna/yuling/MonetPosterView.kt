@@ -48,12 +48,13 @@ internal object MonetRainbow {
 
     /** Base palette index for this song; advances the shared cursor the first time a song is seen. */
     @Synchronized
-    fun baseFor(owner: ArtworkOwner?, visibleGlyphCount: Int): Int {
+    fun baseFor(owner: ArtworkOwner?, lineCount: Int, visibleGlyphCount: Int, perChar: Boolean): Int {
         if (owner == null || visibleGlyphCount <= 0) return 0
+        val step = if (perChar) visibleGlyphCount else lineCount.coerceAtLeast(1)
         val key = keyOf(owner)
         val seen = songs[key]
         if (seen != null) {
-            if (lastKey == key) next = (seen + visibleGlyphCount) % palette.size
+            if (lastKey == key) next = (seen + step) % palette.size
             return seen
         }
         val base = next % palette.size
@@ -63,7 +64,7 @@ internal object MonetRainbow {
         }
         songs[key] = base
         lastKey = key
-        next = (base + visibleGlyphCount) % palette.size
+        next = (base + step) % palette.size
         return base
     }
 
@@ -195,7 +196,12 @@ internal class MonetPosterView(context: Context, bridge: FoliaBridge) : FrameLay
     private fun replaceRows(lines: List<MonetTickerLine>) {
         resetTicker()
         if (lines.isEmpty()) return
-        rainbowBase = MonetRainbow.baseFor(owner, lines.sumOf { MonetRainbow.visibleGlyphCount(it.text) })
+        rainbowBase = MonetRainbow.baseFor(
+            owner,
+            lines.size,
+            lines.sumOf { MonetRainbow.visibleGlyphCount(it.text) },
+            rainbowPerChar,
+        )
         val prepareStarted = android.os.SystemClock.uptimeMillis()
         android.util.Log.i("FoliaLyrics", "Preparing ${lines.size} received lyric lines")
         // Keep the original row pools, spring chain and parse executor across songs.
