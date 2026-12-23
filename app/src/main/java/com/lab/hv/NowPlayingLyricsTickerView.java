@@ -94,11 +94,12 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
    private static final float TRANSLATION_ALPHA = 0.7F;
    // Shared by karaoke rows waiting off-anchor and unrevealed glyphs in the target row.
    private static final float KARAOKE_STANDBY_ALPHA = 0.3F;
-   /** Monet rainbow: waiting text is sky-blue on the dark stage while light mode uses black ink. */
+   /** Monet rainbow: waiting rows stay white on the dark stage; light mode uses a light grey. */
    private static final int MONET_RAINBOW_WAITING_COLOR = 0xFF95CEFF;
-   private static final int MONET_RAINBOW_LIGHT_WAITING_COLOR = 0xFF000000;
+   /** Light-mode waiting-row ink; with the standby alpha this renders as a light grey on paper. */
+   private static final int MONET_RAINBOW_LIGHT_WAITING_COLOR = 0xFF7A7A7A;
    private static final int MONET_RAINBOW_FINISHED_COLOR = 0xFFFFFFFF;
-   /** Waiting rows use a gentle alpha so black ink on light paper stays readable without turning heavy. */
+   /** Waiting rows use a gentle alpha so light grey stays readable without turning heavy. */
    private static final float MONET_RAINBOW_STANDBY_ALPHA = 0.55F;
    private static final long KARAOKE_TERMINAL_SCAN_MS = 360L;
    private static final long KARAOKE_SCROLL_COLLAPSE_GAP_MAX_MS = KARAOKE_TERMINAL_SCAN_MS * 2L;
@@ -903,18 +904,15 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
    }
 
    /**
-    * Unscanned part of the active line in rainbow mode: sky-blue on the dark stage, black in
-    * light mode so the waiting suffix stays readable on paper/custom backgrounds.
+    * Unscanned part of the active line in rainbow mode: pure white in both light and dark
+    * themes (the user's requested active suffix colour).
     */
    private int monetRainbowActiveWaitingColor() {
-      return this.darkMode
-            ? MONET_RAINBOW_WAITING_COLOR
-            : this.withColorAlpha(MONET_RAINBOW_LIGHT_WAITING_COLOR, 0.62F);
+      return 0xFFFFFFFF;
    }
 
    /**
-    * Waiting rows after the active line: white on the dark stage, black in light mode so the
-    * waiting text stays readable against the paper background without becoming a dark blue band.
+    * Waiting rows after the active line: white on the dark stage, light grey in light mode.
     */
    private int monetRainbowWaitingRowColor() {
       return this.darkMode ? 0xFFFFFFFF : MONET_RAINBOW_LIGHT_WAITING_COLOR;

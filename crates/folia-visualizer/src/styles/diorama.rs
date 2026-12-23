@@ -357,7 +357,7 @@ impl Cache {
     ) -> Option<&Raster> {
         let bucket = rainbow_bucket(px);
         let px_key = bucket.to_bits();
-        let tint = scene.theme.primary;
+        let tint = Rgb::hex(0xFFFFFF);
         let key = 0x4000_0000u32
             | ((tint.r > 150) as u32) << 30
             | (from_byte as u32 & 0x3FFF_FFFF);
@@ -1105,7 +1105,7 @@ pub fn draw(scene: &Scene<'_>, cache: &mut Cache, frame: &mut Frame, size: Size)
             // Rainbow mode keeps non-active rows plain theme ink (white on dark) with no
             // rainbow or waiting tint, only the active row carries rainbow colours.
             let tint = if rainbow_enabled {
-                scene.theme.primary
+                Rgb::hex(0xFFFFFF)
             } else if view.offset < 0 {
                 edge
             } else {
@@ -1373,7 +1373,7 @@ fn draw_active_text(
                     );
                 } else {
                     let left = origin + metrics.starts.get(idx).copied().unwrap_or(0.0) * font_px;
-                    draw_run(frame, &text[_byte..], left, font_px, color(scene.theme.primary, opacity));
+                    draw_run(frame, &text[_byte..], left, font_px, color(Rgb::hex(0xFFFFFF), opacity));
                 }
             }
 
@@ -1408,7 +1408,7 @@ fn draw_active_text(
                 } else if time >= end {
                     (hue, 0.94)
                 } else {
-                    (scene.theme.primary, 1.0)
+                    (Rgb::hex(0xFFFFFF), 1.0)
                 };
                 let left = origin + metrics.starts.get(idx).copied().unwrap_or(0.0) * font_px;
                 let mut buffer = [0u8; 4];
