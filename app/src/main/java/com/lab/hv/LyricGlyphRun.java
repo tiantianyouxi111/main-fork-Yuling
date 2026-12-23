@@ -98,6 +98,7 @@ final class LyricGlyphRun {
     /** Per-letter rainbow while the karaoke scan crosses a multi-letter run. */
     private boolean perLetterRainbowActive = false;
     private int[] perLetterColors = new int[0];
+    private int[] perLetterPendingColors = new int[0];
     private float[] perLetterStartPx = new float[0];
     private float[] perLetterEndPx = new float[0];
     private int perLetterCount = 0;
@@ -231,6 +232,7 @@ final class LyricGlyphRun {
      * base px, starting at the run's text origin (the same units as reveal scan fronts).
      */
     void setPerLetterRainbow(@NonNull int[] colors,
+                             @NonNull int[] pendingColors,
                              @NonNull float[] startPx,
                              @NonNull float[] endPx,
                              int count,
@@ -243,6 +245,9 @@ final class LyricGlyphRun {
         if (perLetterColors.length < count) {
             perLetterColors = new int[count];
         }
+        if (perLetterPendingColors.length < count) {
+            perLetterPendingColors = new int[count];
+        }
         if (perLetterStartPx.length < count) {
             perLetterStartPx = new float[count];
         }
@@ -250,6 +255,11 @@ final class LyricGlyphRun {
             perLetterEndPx = new float[count];
         }
         System.arraycopy(colors, 0, perLetterColors, 0, count);
+        if (pendingColors.length >= count) {
+            System.arraycopy(pendingColors, 0, perLetterPendingColors, 0, count);
+        } else {
+            System.arraycopy(colors, 0, perLetterPendingColors, 0, count);
+        }
         System.arraycopy(startPx, 0, perLetterStartPx, 0, count);
         System.arraycopy(endPx, 0, perLetterEndPx, 0, count);
         perLetterCount = count;
@@ -560,15 +570,30 @@ final class LyricGlyphRun {
         int letter = 0;
         while (letter < count) {
             if (perLetterScanFrontPx <= perLetterStartPx[letter]) {
-                // The rest of the word is still ahead of the scan: keep the waiting colour.
+                // The rest of the word is still ahead of the scan: keep each letter's own
+                // muted rainbow hue instead of painting the whole tail in a single waiting colour.
                 paint.setShader(null);
-                applyPaintColor(paint);
-                applyViewAlpha(paint, viewAlpha);
-                if (useGlyphPositions) {
-                    drawLetterGlyphsRange(canvas, textX, glyphBase, paint, letterGlyphStarts,
-                            letter, count, byLetter);
+                boolean perLetterPending = perLetterPendingColors.length >= count;
+                if (!perLetterPending) {
+                    applyPaintColor(paint);
+                    applyViewAlpha(paint, viewAlpha);
+                    if (useGlyphPositions) {
+                        drawLetterGlyphsRange(canvas, textX, glyphBase, paint, letterGlyphStarts,
+                                letter, count, byLetter);
+                    } else {
+                        drawLetterTextRange(canvas, textX, baseline, paint, letter, count);
+                    }
                 } else {
-                    drawLetterTextRange(canvas, textX, baseline, paint, letter, count);
+                    for (int ahead = letter; ahead < count; ahead++) {
+                        paint.setColor(perLetterPendingColors[ahead]);
+                        applyViewAlpha(paint, viewAlpha);
+                        if (useGlyphPositions) {
+                            drawLetterGlyphsRange(canvas, textX, glyphBase, paint, letterGlyphStarts,
+                                    ahead, ahead + 1, byLetter);
+                        } else {
+                            drawLetterTextRange(canvas, textX, baseline, paint, ahead, ahead + 1);
+                        }
+                    }
                 }
                 break;
             }
@@ -587,9 +612,11 @@ final class LyricGlyphRun {
                 continue;
             }
             // The scan front is crossing this letter: fade from waiting colour to its hue.
+            int pendingColor = perLetterPendingColors.length >= count
+                    ? perLetterPendingColors[letter] : textColor;
             LinearGradient shader = new LinearGradient(
                     frontX - featherDrawPx, 0f, frontX, 0f,
-                    perLetterColors[letter], textColor, Shader.TileMode.CLAMP);
+                    perLetterColors[letter], pendingColor, Shader.TileMode.CLAMP);
             paint.setColor(0xFFFFFFFF);
             paint.setShader(shader);
             applyViewAlpha(paint, viewAlpha);

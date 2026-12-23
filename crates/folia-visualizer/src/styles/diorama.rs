@@ -18,7 +18,7 @@ use iced_core::{Point, Rectangle, Size, Vector};
 use iced_widget::canvas::{Fill, Frame, Path, Text};
 use iced_widget::text::Alignment;
 
-use crate::styles::monet::{Raster, shape, raster_line};
+use crate::styles::monet::{Raster, rainbow, raster_line, raster_rainbow_line, shape};
 use crate::{Scene, color};
 
 const STEP_DISTANCE: f32 = 8.0;
@@ -267,17 +267,71 @@ impl Cache {
         }
     }
 
-    fn neighbor_raster(&mut self, line: &Line, px: f32, tint: Rgb) -> Option<&Raster> {
+    fn neighbor_raster(
+        &mut self,
+        line: &Line,
+        px: f32,
+        tint: Rgb,
+        rainbow_offset: Option<usize>,
+        scene: &Scene<'_>,
+    ) -> Option<&Raster> {
         // Quantise to 4 px buckets and let the GPU image scale cover the camera's continuous
         // perspective change. Neighbor planes in the original are rasterised textures too.
         let bucket = ((px / 4.0).round() * 4.0).clamp(6.0, 120.0);
-        let tint_key = (u32::from(tint.r) << 16) | (u32::from(tint.g) << 8) | u32::from(tint.b);
+        let tint_key = match rainbow_offset {
+            Some(offset) => rainbow_key(scene, offset),
+            None => (u32::from(tint.r) << 16) | (u32::from(tint.g) << 8) | u32::from(tint.b),
+        };
         let start = line.start.to_bits();
         let px_key = bucket.to_bits();
         if !self.rasters.iter().any(|entry| entry.line_start == start && entry.px == px_key && entry.tint == tint_key) {
-            let c = iced_core::Color::from_rgb8(tint.r, tint.g, tint.b);
-            if let Some(raster) = raster_line(&line.text, bucket, c) {
-                if self.rasters.len() >= 28 {
+            let raster = match rainbow_offset {
+                Some(offset) => {
+                    let colors: Vec<iced_core::Color> = rainbow::cycle(scene, offset)
+                        .into_iter()
+                        .map(|c| iced_core::Color::from_rgb8(c.r, c.g, c.b))
+                        .collect();
+                    raster_rainbow_line(&line.text, bucket, &colors)
+                }
+                None => {
+                    let c = iced_core::Color::from_rgb8(tint.r, tint.g, tint.b);
+                    raster_line(&line.text, bucket, c)
+                }
+            };
+            if let Some(raster) = raster {
+                if self.rasters.len() >= 36 {
+                    self.rasters.remove(0);
+                }
+                self.rasters.push(RasterEntry { line_start: start, px: px_key, tint: tint_key, raster });
+            }
+        }
+        self.rasters
+            .iter()
+            .find(|entry| entry.line_start == start && entry.px == px_key && entry.tint == tint_key)
+            .map(|entry| &entry.raster)
+    }
+
+    /// High-res rainbow raster for the active line; the caller scales the bucket image by the
+    /// exact font ratio and clips it to the sung prefix, so each frame costs one or two images
+    /// instead of one shaped text call per glyph.
+    fn rainbow_raster(
+        &mut self,
+        line: &Line,
+        px: f32,
+        offset: usize,
+        scene: &Scene<'_>,
+    ) -> Option<&Raster> {
+        let bucket = rainbow_bucket(px);
+        let px_key = bucket.to_bits();
+        let tint_key = rainbow_key(scene, offset);
+        let start = line.start.to_bits();
+        if !self.rasters.iter().any(|entry| entry.line_start == start && entry.px == px_key && entry.tint == tint_key) {
+            let colors: Vec<iced_core::Color> = rainbow::cycle(scene, offset)
+                .into_iter()
+                .map(|c| iced_core::Color::from_rgb8(c.r, c.g, c.b))
+                .collect();
+            if let Some(raster) = raster_rainbow_line(&line.text, bucket, &colors) {
+                if self.rasters.len() >= 36 {
                     self.rasters.remove(0);
                 }
                 self.rasters.push(RasterEntry { line_start: start, px: px_key, tint: tint_key, raster });
@@ -302,6 +356,16 @@ impl Cache {
         }
         &self.timings
     }
+}
+
+fn rainbow_bucket(px: f32) -> f32 {
+    ((px / 2.0).round() * 2.0).clamp(12.0, 140.0)
+}
+
+fn rainbow_key(scene: &Scene<'_>, offset: usize) -> u32 {
+    let bg = scene.theme.background;
+    let luminance = 0.2126 * f32::from(bg.r) + 0.7152 * f32::from(bg.g) + 0.0722 * f32::from(bg.b);
+    0x8000_0000 | ((luminance > 150.0) as u32) << 30 | (offset as u32 % rainbow::PALETTE.len() as u32)
 }
 
 pub fn manifest() -> crate::tuning::Manifest {
@@ -830,6 +894,19 @@ pub fn draw(scene: &Scene<'_>, cache: &mut Cache, frame: &mut Frame, size: Size)
     }
 
     let seed = hash_seed(scene.seed);
+    let rainbow_base = if rainbow::enabled(scene) { Some(rainbow::base(scene)) } else { None };
+    let line_rainbow_offsets: Vec<usize> = match rainbow_base {
+        Some(base) => {
+            let mut offsets = Vec::with_capacity(lines.len());
+            let mut visible_before = 0usize;
+            for line in lines {
+                offsets.push((base + visible_before) % rainbow::PALETTE.len());
+                visible_before += line.text.chars().filter(|ch| !ch.is_whitespace()).count();
+            }
+            offsets
+        }
+        None => Vec::new(),
+    };
     cache.prepare_clouds(lines.len(), seed);
     cache.prepare_metrics(lines.len(), seed);
     cache.prepare_rasters(lines.len(), seed);
@@ -952,13 +1029,17 @@ pub fn draw(scene: &Scene<'_>, cache: &mut Cache, frame: &mut Frame, size: Size)
         draw_cloud_layer(frame, &camera, view.station, clouds, 1, time, energy, glowc, base * fog * 0.92, stride);
     }
     for view in &views {
+        let rainbow_offset = line_rainbow_offsets.get(view.index).copied();
         if view.active {
+            let active_raster = rainbow_offset.and_then(|offset| {
+                cache.rainbow_raster(view.line, view.font_px, offset, scene).cloned()
+            });
             let timings = cache.timings(view.line);
-            draw_active_text(frame, view, scene, scene.time, timings, glowc);
+            draw_active_text(frame, view, scene, scene.time, timings, glowc, rainbow_offset, active_raster.as_ref());
         } else {
             let tint = if view.offset < 0 { edge } else { dim };
             let alpha = view.opacity.clamp(0.0, 1.0) * if view.offset < 0 { 0.76 } else { 0.72 };
-            if let Some(raster) = cache.neighbor_raster(view.line, view.font_px, tint) {
+            if let Some(raster) = cache.neighbor_raster(view.line, view.font_px, tint, rainbow_offset, scene) {
                 let handle = raster.handle.clone();
                 let width = raster.width;
                 let height = raster.height;
@@ -1130,6 +1211,8 @@ fn draw_active_text(
     time: f64,
     timings: &[(f64, f64)],
     glowc: Rgb,
+    rainbow_offset: Option<usize>,
+    rainbow_raster: Option<&Raster>,
 ) {
     let font_px = view.font_px;
     let metrics = &view.metrics;
@@ -1139,22 +1222,27 @@ fn draw_active_text(
     let center = view.screen;
     let roll = view.roll;
     let opacity = view.opacity.clamp(0.0, 1.0);
+    let char_timing = |idx: usize| timings.get(idx).copied().unwrap_or((view.line.start, view.line.end));
+    let hue_at = |ordinal: usize| {
+        rainbow_offset.map(|offset| rainbow::color_at(scene, offset, ordinal)).unwrap_or(glowc)
+    };
     frame.with_save(|frame| {
         frame.translate(Vector::new(center.x, center.y));
         frame.rotate(-roll);
 
-        // Full-line warm underlay separates the active row from the corridor behind it. It stays
-        // on the exact measured glyph positions (no scaling), so it can never read as a ghost.
+        // Full-line warm underlay separates the active row from the corridor behind it.
         draw_run(frame, text, origin, font_px, color(glowc, 0.075 * opacity));
 
         // The singing glyph and its short decaying trail glow one character at a time at the
-        // exact measured cell centre. Drawing the whole tail as one scaled string shifted its
-        // edges by up to a glyph width, which read as duplicated text on long CJK lines.
-        for (idx, (byte, ch)) in text.char_indices().enumerate() {
+        // exact measured cell centre, tinted with that character's own rainbow hue.
+        let mut visible_ord = 0usize;
+        for (idx, (_byte, ch)) in text.char_indices().enumerate() {
             if ch.is_whitespace() {
                 continue;
             }
-            let (start, end) = timings.get(idx).copied().unwrap_or((view.line.start, view.line.end));
+            let hue = hue_at(visible_ord);
+            visible_ord += 1;
+            let (start, end) = char_timing(idx);
             let decay = if time >= start && time < end {
                 1.0
             } else if time >= end && time - end < 0.65 {
@@ -1168,47 +1256,128 @@ fn draw_active_text(
             }
             let left = origin + metrics.starts.get(idx).copied().unwrap_or(0.0) * font_px;
             let advance = metrics.ends.get(idx).copied().unwrap_or(0.0) * font_px - (left - origin);
-            let _ = byte;
             let mid = left + advance.max(1.0) * 0.5;
             let alpha = (0.22 + 0.16 * decay) * opacity;
             let scale = 1.04 + 0.02 * decay + (time as f32 * 2.0).sin() * 0.006;
-            draw_glow_char(frame, ch, mid, font_px, color(glowc, alpha), scale);
+            draw_glow_char(frame, ch, mid, font_px, color(hue, alpha), scale);
         }
 
-        // Body runs: waiting (dim) / singing (accent) / sung (primary). Runs start at their
-        // measured left edge instead of being re-centred from an estimated advance, so adjacent
-        // runs stay on the shaped line's baseline grid.
-        let mut run_start_idx = 0usize;
-        let mut run_byte_start = 0usize;
-        let mut run_state: Option<u8> = None;
-        let draw_slice = |frame: &mut Frame, slice: &str, state: u8, left_x: f32| {
-            let (tint, alpha) = match state {
-                1 => (glowc, 1.0),
-                2 => (scene.theme.primary, 0.94),
-                _ => (scene.theme.secondary, 0.50),
-            };
-            draw_run(frame, slice, left_x, font_px, color(tint, alpha * opacity));
-        };
-        for (idx, (byte, _ch)) in text.char_indices().enumerate() {
-            let (start, end) = timings.get(idx).copied().unwrap_or((view.line.start, view.line.end));
-            let state = if time >= start && time < end { 1 } else if time >= end { 2 } else { 0 };
-            if run_state != Some(state) {
-                if let Some(previous) = run_state {
-                    let left = origin + metrics.starts.get(run_start_idx).copied().unwrap_or(0.0) * font_px;
-                    draw_slice(frame, &text[run_byte_start..byte], previous, left);
+        if let (Some(offset), Some(raster)) = (rainbow_offset, rainbow_raster) {
+            // Two cached image draws (muted full line + full-strength sung-prefix clip) replace
+            // 20+ per-glyph text shapes, keeping 60/120 fps cheap on the low-end tablet while
+            // preserving per-character colour and exact reveal timing.
+            let bucket = rainbow_bucket(font_px);
+            let ratio = font_px / bucket;
+            let image_width = raster.width * ratio;
+            let image_height = raster.height * ratio;
+            let left = origin - raster.left * ratio;
+            let bounds = Rectangle::new(
+                Point::new(left, -image_height * 0.5),
+                Size::new(image_width, image_height),
+            );
+            frame.draw_image(
+                bounds,
+                iced_widget::canvas::Image::new(raster.handle.clone()).opacity(0.56 * opacity),
+            );
+
+            let mut clip_right = origin;
+            for (idx, (_byte, ch)) in text.char_indices().enumerate() {
+                if ch.is_whitespace() {
+                    continue;
                 }
-                run_state = Some(state);
-                run_start_idx = idx;
-                run_byte_start = byte;
+                let (_, end) = char_timing(idx);
+                if time >= end {
+                    let right = origin
+                        + metrics.ends.get(idx).copied().unwrap_or(0.0).max(
+                            metrics.starts.get(idx).copied().unwrap_or(0.0),
+                        ) * font_px;
+                    clip_right = clip_right.max(right);
+                }
             }
-        }
-        if let Some(state) = run_state {
-            let left = origin + metrics.starts.get(run_start_idx).copied().unwrap_or(0.0) * font_px;
-            draw_slice(frame, &text[run_byte_start..], state, left);
+            if clip_right > origin + 0.01 {
+                let clip = Rectangle::new(
+                    Point::new(origin - 1.0, -font_px * 1.4),
+                    Size::new(clip_right - origin + 1.0, font_px * 2.8),
+                );
+                frame.with_clip(clip, |frame| {
+                    frame.draw_image(
+                        bounds,
+                        iced_widget::canvas::Image::new(raster.handle.clone()).opacity(0.96 * opacity),
+                    );
+                });
+            }
+
+            visible_ord = 0;
+            for (idx, (_byte, ch)) in text.char_indices().enumerate() {
+                if ch.is_whitespace() {
+                    continue;
+                }
+                let hue = rainbow::color_at(scene, offset, visible_ord);
+                visible_ord += 1;
+                let (start, end) = char_timing(idx);
+                if time >= start && time < end {
+                    let left = origin + metrics.starts.get(idx).copied().unwrap_or(0.0) * font_px;
+                    let mut buffer = [0u8; 4];
+                    let single = ch.encode_utf8(&mut buffer);
+                    draw_run(frame, single, left, font_px, color(hue, opacity));
+                }
+            }
+        } else if let Some(offset) = rainbow_offset {
+            // Fallback if the raster could not be allocated: per-character rainbow runs.
+            let mut visible_ord = 0usize;
+            for (idx, (_byte, ch)) in text.char_indices().enumerate() {
+                if ch.is_whitespace() {
+                    continue;
+                }
+                let hue = rainbow::color_at(scene, offset, visible_ord);
+                visible_ord += 1;
+                let (start, end) = char_timing(idx);
+                let alpha = if time >= start && time < end {
+                    1.0
+                } else if time >= end {
+                    0.94
+                } else {
+                    0.56
+                };
+                let left = origin + metrics.starts.get(idx).copied().unwrap_or(0.0) * font_px;
+                let mut buffer = [0u8; 4];
+                let single = ch.encode_utf8(&mut buffer);
+                draw_run(frame, single, left, font_px, color(hue, alpha * opacity));
+            }
+        } else {
+            // Body runs: waiting (dim) / singing (accent) / sung (primary). Runs start at their
+            // measured left edge instead of being re-centred from an estimated advance.
+            let mut run_start_idx = 0usize;
+            let mut run_byte_start = 0usize;
+            let mut run_state: Option<u8> = None;
+            let draw_slice = |frame: &mut Frame, slice: &str, state: u8, left_x: f32| {
+                let (tint, alpha) = match state {
+                    1 => (glowc, 1.0),
+                    2 => (scene.theme.primary, 0.94),
+                    _ => (scene.theme.secondary, 0.50),
+                };
+                draw_run(frame, slice, left_x, font_px, color(tint, alpha * opacity));
+            };
+            for (idx, (byte, _ch)) in text.char_indices().enumerate() {
+                let (start, end) = char_timing(idx);
+                let state = if time >= start && time < end { 1 } else if time >= end { 2 } else { 0 };
+                if run_state != Some(state) {
+                    if let Some(previous) = run_state {
+                        let left = origin + metrics.starts.get(run_start_idx).copied().unwrap_or(0.0) * font_px;
+                        draw_slice(frame, &text[run_byte_start..byte], previous, left);
+                    }
+                    run_state = Some(state);
+                    run_start_idx = idx;
+                    run_byte_start = byte;
+                }
+            }
+            if let Some(state) = run_state {
+                let left = origin + metrics.starts.get(run_start_idx).copied().unwrap_or(0.0) * font_px;
+                draw_slice(frame, &text[run_byte_start..], state, left);
+            }
         }
     });
 }
-
 fn draw_translation(frame: &mut Frame, line: &Line, size: Size, scene: &Scene<'_>, opacity: f32, cache: &mut Cache) {
     let Some(translation) = line.translation.as_deref().filter(|text| !text.trim().is_empty()) else { return };
     let font_px = (size.width * 0.022).clamp(13.0, 22.0);

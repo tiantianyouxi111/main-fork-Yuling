@@ -16,6 +16,8 @@ pub struct Glyph {
 pub struct Placement {
     pub text: String,
     pub word_index: usize,
+    /// Visible (non-whitespace) grapheme count before this fragment in its line.
+    pub visible_start: usize,
     pub start: f64,
     pub end: f64,
     pub x: f64,
@@ -48,6 +50,7 @@ struct Fragment {
     text: String,
     word_text: String,
     start_in_word: usize,
+    visible_start: usize,
     word_len: usize,
     word_start: f64,
     word_end: f64,
@@ -240,29 +243,94 @@ fn is_space(text: &str) -> bool {
 }
 
 fn word_ranges(line: &Line, chars: &[String]) -> Vec<Range> {
-    let mut cursor = 0;
-    line.words
+    let weights: Vec<usize> = line
+        .words
         .iter()
-        .enumerate()
-        .map(|(index, word)| {
-            let target = envelopes::graphemes(&word.text);
-            let found = find_sequence(chars, &target, cursor);
-            let start = found.unwrap_or(cursor.min(chars.len()));
-            let end = (start + target.len()).min(chars.len()).max(start);
-            cursor = end;
-            Range { index, start, end, word_start: word.start, word_end: word.end, word_text: word.text.clone() }
+        .map(|word| {
+            envelopes::graphemes(&word.text)
+                .iter()
+                .filter(|grapheme| !is_space(grapheme))
+                .count()
+                .max(1)
         })
-        .collect()
+        .collect();
+    let mut cursor = 0usize;
+    let mut ranges = Vec::with_capacity(line.words.len());
+    for (index, word) in line.words.iter().enumerate() {
+        let target = envelopes::graphemes(&word.text);
+        let (start, end) = if let Some((start, end)) = find_sequence(chars, &target, cursor) {
+            cursor = end;
+            (start, end)
+        } else {
+            // A word whose text was rewritten (spaces, punctuation, encoding) must never drop its
+            // characters: take a proportional slice of what is left instead of the exact target
+            // length, so following words can still be found and the tail stays covered.
+            let start = cursor.min(chars.len());
+            let remaining = chars.len() - start;
+            let rest_weight: usize = weights[index..].iter().sum::<usize>().max(1);
+            let want = if remaining == 0 {
+                0
+            } else {
+                ((remaining * weights[index] + rest_weight / 2) / rest_weight).max(1)
+            };
+            let end = (start + want).min(chars.len());
+            cursor = end;
+            (start, end)
+        };
+        ranges.push(Range { index, start, end, word_start: word.start, word_end: word.end, word_text: word.text.clone() });
+    }
+    // Cover any trailing graphemes left after the final word so no lyric character disappears.
+    if !chars.is_empty() {
+        if let Some(last) = ranges.iter_mut().rev().find(|range| range.end > range.start) {
+            if last.end < chars.len() {
+                last.end = chars.len();
+            }
+        } else if let Some(first) = ranges.first_mut() {
+            first.start = 0;
+            first.end = chars.len();
+        }
+    }
+    ranges
 }
 
-fn find_sequence(chars: &[String], target: &[String], from: usize) -> Option<usize> {
-    let last = chars.len().checked_sub(target.len())?;
-    if target.is_empty() || from > last {
+fn find_sequence(chars: &[String], target: &[String], from: usize) -> Option<(usize, usize)> {
+    if target.is_empty() || from >= chars.len() {
         return None;
     }
-    (from..=last).find(|&index| chars[index..index + target.len()] == *target)
+    if target.len() <= chars.len().saturating_sub(from)
+        && let Some(index) = (from..=chars.len() - target.len()).find(|&index| chars[index..index + target.len()] == *target)
+    {
+        return Some((index, index + target.len()));
+    }
+    // Whitespace-tolerant search (word text sometimes carries different spacing than the line).
+    let signature: Vec<&str> = target.iter().filter(|grapheme| !is_space(grapheme)).map(String::as_str).collect();
+    if signature.is_empty() {
+        return None;
+    }
+    for start in from..chars.len() {
+        if is_space(&chars[start]) {
+            continue;
+        }
+        let mut target_index = 0usize;
+        let mut cursor = start;
+        while cursor < chars.len() && target_index < signature.len() {
+            if is_space(&chars[cursor]) {
+                cursor += 1;
+                continue;
+            }
+            if chars[cursor] == signature[target_index] {
+                target_index += 1;
+                cursor += 1;
+            } else {
+                break;
+            }
+        }
+        if target_index == signature.len() {
+            return Some((start, cursor));
+        }
+    }
+    None
 }
-
 fn fragments(chars: &[String], widths: &[f32], rows: &[(usize, usize)], ranges: &[Range]) -> Vec<Fragment> {
     let mut raw = Vec::new();
     let mut per_line = vec![0; rows.len()];
@@ -278,6 +346,11 @@ fn fragments(chars: &[String], widths: &[f32], rows: &[(usize, usize)], ranges: 
             }
             let fragment_index = per_line[line_index];
             per_line[line_index] += 1;
+            let visible_start: usize = chars[..start]
+                .iter()
+                .filter(|grapheme| !is_space(grapheme))
+                .map(|grapheme| grapheme.chars().filter(|ch| !ch.is_whitespace()).count())
+                .sum();
             raw.push(Fragment {
                 word_index: range.index,
                 line_index,
@@ -285,6 +358,7 @@ fn fragments(chars: &[String], widths: &[f32], rows: &[(usize, usize)], ranges: 
                 text: chars[start..end].join(""),
                 word_text: range.word_text.clone(),
                 start_in_word: start - range.start,
+                visible_start,
                 word_len: (range.end - range.start).max(1),
                 word_start: range.word_start,
                 word_end: range.word_end,
@@ -601,6 +675,7 @@ fn finish(
     Placement {
         text: fragment.text.clone(),
         word_index: fragment.word_index,
+        visible_start: fragment.visible_start,
         start: fragment.word_start,
         end: fragment.word_end,
         x,

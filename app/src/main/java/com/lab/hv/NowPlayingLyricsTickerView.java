@@ -94,9 +94,15 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
    private static final float TRANSLATION_ALPHA = 0.7F;
    // Shared by karaoke rows waiting off-anchor and unrevealed glyphs in the target row.
    private static final float KARAOKE_STANDBY_ALPHA = 0.3F;
-   /** Monet rainbow: waiting rows use the pale sky-white blue; dark mode active suffix turns white. */
+   /** Monet rainbow: dark-mode waiting tint; light mode uses a strong blue instead of white so it stays readable on paper/custom backgrounds. */
    private static final int MONET_RAINBOW_WAITING_COLOR = 0xFF95CEFF;
+   private static final int MONET_RAINBOW_LIGHT_WAITING_COLOR = 0xFF2F62A0;
    private static final int MONET_RAINBOW_FINISHED_COLOR = 0xFFFFFFFF;
+   /** Rainbow waiting lines keep most of their opacity: the old 0.3 wash vanished on light/custom backdrops. */
+   private static final float MONET_RAINBOW_STANDBY_ALPHA = 0.78F;
+   private static final int MONET_RAINBOW_LIGHT_INK = 0xFF1C1917;
+   private static final float MONET_RAINBOW_WAITING_DARKEN = 0.28F;
+   private static final float MONET_RAINBOW_PENDING_DARKEN = 0.36F;
    private static final long KARAOKE_TERMINAL_SCAN_MS = 360L;
    private static final long KARAOKE_SCROLL_COLLAPSE_GAP_MAX_MS = KARAOKE_TERMINAL_SCAN_MS * 2L;
    private static final int KARAOKE_SCROLL_COLLAPSE_MAX_SKIPPED_SOURCES = 2;
@@ -262,6 +268,10 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
    private boolean monetRainbowPerChar = true;
    @Nullable
    private int[] monetRainbowPalette;
+   @Nullable
+   private int[] monetRainbowWaitingPaletteCache;
+   @Nullable
+   private int[] monetRainbowWaitingPaletteSource;
    private int monetRainbowBase;
    @Nullable
    private int[] monetLineOrdinalsCache;
@@ -745,6 +755,10 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
    }
 
    public void applyDarkMode(boolean darkMode) {
+      if (this.darkMode != darkMode) {
+         this.monetRainbowWaitingPaletteCache = null;
+         this.monetRainbowWaitingPaletteSource = null;
+      }
       this.darkMode = darkMode;
       this.activeTextColor = darkMode ? -527380 : -15066598;
       this.inactiveTextColor = darkMode ? -1493699604 : -1944446438;
@@ -824,10 +838,13 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
             for (top.izuna.yuling.bridge.MonetTickerLine line : source) {
                List<Long> times = line.getWordTimes();
                List<Integer> ends = line.getWordEnds();
-               KaraokeTimeline timeline = buildKaraokeTimeline(times, ends, line.getText());
+               List<Long> endTimes = line.getWordEndTimesMs();
+               KaraokeTimeline timeline = buildKaraokeTimeline(times, ends, endTimes, line.getText());
                if (times.size() == 1 && ends.size() == 1 && ends.get(0) > 0) {
+                  long tokenEnd = endTimes.size() == 1 && endTimes.get(0) > times.get(0)
+                        ? endTimes.get(0) : line.getEndMs();
                   timeline = buildKaraokeTimelineWithTextShape(new long[]{times.get(0)},
-                        new int[]{ends.get(0)}, line.getText().codePoints().toArray());
+                        new int[]{ends.get(0)}, new long[]{tokenEnd}, line.getText().codePoints().toArray());
                }
                if (timeline != null) timeline.terminalEndMs = line.getEndMs();
                lines.add(new TimedLine(line.getStartMs(), line.getText(), false, -1L, timeline));
@@ -886,6 +903,8 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
       }
       this.monetRainbowEnabled = nextEnabled;
       this.monetRainbowPalette = nextEnabled ? palette : null;
+      this.monetRainbowWaitingPaletteCache = null;
+      this.monetRainbowWaitingPaletteSource = null;
       this.monetRainbowBase = nextBase;
       this.monetRainbowPerChar = nextPerChar;
       this.refreshRowColors();
@@ -910,6 +929,48 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
     */
    private int monetRainbowWaitingRowColor() {
       return this.darkMode ? 0xFFFFFFFF : MONET_RAINBOW_WAITING_COLOR;
+   }
+
+   /** Readable non-active main lyric colour on both dark and light/custom backgrounds. */
+   private int monetRainbowMainWaitingColor() {
+      return this.darkMode ? 0xFFFFFFFF : MONET_RAINBOW_LIGHT_WAITING_COLOR;
+   }
+
+   /** Ink used to mute an unscanned char's own hue without turning it white/unreadable. */
+   private int monetRainbowPendingInkColor() {
+      return this.darkMode ? 0xFFB8DDFF : MONET_RAINBOW_LIGHT_INK;
+   }
+
+   private static int blendRgbColor(int color, int toward, float ratio) {
+      float t = Math.max(0.0F, Math.min(1.0F, ratio));
+      int a = (color >>> 24) & 0xFF;
+      int r = Math.round(((color >> 16) & 0xFF) * (1.0F - t) + ((toward >> 16) & 0xFF) * t);
+      int g = Math.round(((color >> 8) & 0xFF) * (1.0F - t) + ((toward >> 8) & 0xFF) * t);
+      int b = Math.round((color & 0xFF) * (1.0F - t) + (toward & 0xFF) * t);
+      return (a << 24) | (Math.max(0, Math.min(255, r)) << 16) | (Math.max(0, Math.min(255, g)) << 8) | Math.max(0, Math.min(255, b));
+   }
+
+   /** Waiting/passed lyric lines carry their own muted rainbow hues in per-char mode. */
+   @Nullable
+   private int[] monetWaitingRainbowPalette() {
+      int[] palette = this.monetRainbowPalette;
+      if (palette == null || palette.length == 0) {
+         return null;
+      }
+      if (this.monetRainbowWaitingPaletteCache != null && this.monetRainbowWaitingPaletteSource == palette) {
+         return this.monetRainbowWaitingPaletteCache;
+      }
+      int[] out = new int[palette.length];
+      if (this.darkMode) {
+         System.arraycopy(palette, 0, out, 0, palette.length);
+      } else {
+         for (int i = 0; i < palette.length; i++) {
+            out[i] = blendRgbColor(palette[i], MONET_RAINBOW_LIGHT_INK, MONET_RAINBOW_WAITING_DARKEN);
+         }
+      }
+      this.monetRainbowWaitingPaletteCache = out;
+      this.monetRainbowWaitingPaletteSource = palette;
+      return out;
    }
 
    /** Palette index of the first visible glyph of a row; -1 when rainbow colouring is off. */
@@ -1728,6 +1789,14 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
 
    @Nullable
    private KaraokeTimeline buildKaraokeTimeline(@NonNull List<Long> tokenTimeMs, @NonNull List<Integer> tokenEndCodePoint, @NonNull String lineText) {
+      return this.buildKaraokeTimeline(tokenTimeMs, tokenEndCodePoint, null, lineText);
+   }
+
+   @Nullable
+   private KaraokeTimeline buildKaraokeTimeline(@NonNull List<Long> tokenTimeMs,
+                                                @NonNull List<Integer> tokenEndCodePoint,
+                                                @Nullable List<Long> tokenEndTimeMs,
+                                                @NonNull String lineText) {
       int size = Math.min(tokenTimeMs.size(), tokenEndCodePoint.size());
       if (size <= 1) {
          return null;
@@ -1735,10 +1804,12 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
          int[] lineCodePoints = lineText.codePoints().toArray();
          int lineCodePointCount = lineCodePoints.length;
          long[] timeMs = new long[size];
+         long[] endTimeMs = new long[size];
          int[] endCp = new int[size];
          int cursor = 0;
          long lastTime = Long.MIN_VALUE;
          int lastEndCp = 0;
+         boolean hasEndTimes = tokenEndTimeMs != null && tokenEndTimeMs.size() == tokenTimeMs.size();
 
          for(int i = 0; i < size; ++i) {
             long stamp = (Long)tokenTimeMs.get(i);
@@ -1749,6 +1820,8 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
                }
 
                timeMs[cursor] = stamp;
+               endTimeMs[cursor] = hasEndTimes && tokenEndTimeMs.get(i) != null
+                     ? tokenEndTimeMs.get(i) : Long.MIN_VALUE;
                endCp[cursor] = end;
                lastTime = stamp;
                lastEndCp = end;
@@ -1760,21 +1833,32 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
             return null;
          } else {
             long[] compactTimeMs = timeMs;
+            long[] compactEndTimesMs = endTimeMs;
             int[] compactEndCp = endCp;
             if (cursor != size) {
                compactTimeMs = new long[cursor];
+               compactEndTimesMs = new long[cursor];
                compactEndCp = new int[cursor];
                System.arraycopy(timeMs, 0, compactTimeMs, 0, cursor);
+               System.arraycopy(endTimeMs, 0, compactEndTimesMs, 0, cursor);
                System.arraycopy(endCp, 0, compactEndCp, 0, cursor);
             }
 
-            return this.buildKaraokeTimelineWithTextShape(compactTimeMs, compactEndCp, lineCodePoints);
+            return this.buildKaraokeTimelineWithTextShape(compactTimeMs, compactEndCp, compactEndTimesMs, lineCodePoints);
          }
       }
    }
 
    @NonNull
    private KaraokeTimeline buildKaraokeTimelineWithTextShape(@NonNull long[] tokenTimeMs, @NonNull int[] tokenEndCodePoint, @NonNull int[] lineCodePoints) {
+      return this.buildKaraokeTimelineWithTextShape(tokenTimeMs, tokenEndCodePoint, null, lineCodePoints);
+   }
+
+   @NonNull
+   private KaraokeTimeline buildKaraokeTimelineWithTextShape(@NonNull long[] tokenTimeMs,
+                                                             @NonNull int[] tokenEndCodePoint,
+                                                             @Nullable long[] tokenEndTimeMs,
+                                                             @NonNull int[] lineCodePoints) {
       int tokenCount = Math.min(tokenTimeMs.length, tokenEndCodePoint.length);
       int[] tokenStartCodePoint = new int[tokenCount];
       int[] tokenVisibleCodePointCount = new int[tokenCount];
@@ -1802,19 +1886,22 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
          previousEnd = end;
       }
 
+      long[] safeEndTimesMs = tokenEndTimeMs != null && tokenEndTimeMs.length == tokenCount ? tokenEndTimeMs : null;
       long averageGlyphIntervalMs = this.resolveAverageKaraokeGlyphIntervalMs(
             tokenTimeMs,
+            safeEndTimesMs,
             tokenStartCodePoint,
             tokenEndCodePoint,
             tokenVisibleCodePointCount,
             codePointVisibleOrdinalInToken,
             lineCodePoints
       );
-      return new KaraokeTimeline(tokenTimeMs, tokenStartCodePoint, tokenEndCodePoint, tokenVisibleCodePointCount, codePointVisibleOrdinalInToken, averageGlyphIntervalMs);
+      return new KaraokeTimeline(tokenTimeMs, safeEndTimesMs, tokenStartCodePoint, tokenEndCodePoint, tokenVisibleCodePointCount, codePointVisibleOrdinalInToken, averageGlyphIntervalMs);
    }
 
    private long resolveAverageKaraokeGlyphIntervalMs(
          @NonNull long[] tokenTimeMs,
+         @Nullable long[] tokenEndTimeMs,
          @NonNull int[] tokenStartCodePoint,
          @NonNull int[] tokenEndCodePoint,
          @NonNull int[] tokenVisibleCodePointCount,
@@ -1840,6 +1927,7 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
             double codePointStartMs = this.resolveKaraokeCodePointStartTimeMs(
                   codePointIndex,
                   tokenTimeMs,
+                  tokenEndTimeMs,
                   tokenStartCodePoint,
                   tokenEndCodePoint,
                   tokenVisibleCodePointCount,
@@ -1872,6 +1960,7 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
    private double resolveKaraokeCodePointStartTimeMs(
          int codePointIndex,
          @NonNull long[] tokenTimeMs,
+         @Nullable long[] tokenEndTimeMs,
          @NonNull int[] tokenStartCodePoint,
          @NonNull int[] tokenEndCodePoint,
          @NonNull int[] tokenVisibleCodePointCount,
@@ -1897,7 +1986,7 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
             return Double.POSITIVE_INFINITY;
          }
 
-         long tokenDurationMs = this.resolveKaraokeTokenDurationMs(tokenTimeMs, tokenIndex, tokenCount);
+         long tokenDurationMs = this.resolveKaraokeTokenDurationMs(tokenTimeMs, tokenEndTimeMs, tokenIndex, tokenCount);
          double codePointDurationMs = (double)Math.max(1L, tokenDurationMs) / (double)visibleCount;
          return (double)tokenTimeMs[tokenIndex] + codePointDurationMs * (double)visibleOrdinal;
       }
@@ -1905,8 +1994,21 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
       return Double.POSITIVE_INFINITY;
    }
 
-   private long resolveKaraokeTokenDurationMs(@NonNull long[] tokenTimeMs, int tokenIndex, int tokenCount) {
+   private long resolveKaraokeTokenDurationMs(@NonNull long[] tokenTimeMs, @Nullable long[] tokenEndTimeMs, int tokenIndex, int tokenCount) {
       long tokenStartMs = tokenTimeMs[tokenIndex];
+      if (tokenEndTimeMs != null && tokenIndex < tokenEndTimeMs.length) {
+         long explicitEndMs = tokenEndTimeMs[tokenIndex];
+         if (explicitEndMs > tokenStartMs) {
+            long durationMs = explicitEndMs - tokenStartMs;
+            if (tokenIndex + 1 < tokenCount && tokenTimeMs[tokenIndex + 1] > tokenStartMs) {
+               // A held word may overlap the next token slightly in imperfect tags; never let
+               // the sweep run backwards when the next word begins.
+               durationMs = Math.min(durationMs, tokenTimeMs[tokenIndex + 1] - tokenStartMs);
+            }
+            return Math.max(1L, durationMs);
+         }
+      }
+
       if (tokenIndex + 1 < tokenCount && tokenTimeMs[tokenIndex + 1] > tokenStartMs) {
          return tokenTimeMs[tokenIndex + 1] - tokenStartMs;
       }
@@ -3436,6 +3538,20 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
 
    private long resolveKaraokeTokenDurationMs(@NonNull KaraokeTimeline timeline, int tokenIndex, int tokenCount) {
       long tokenStartMs = timeline.tokenTimeMs[tokenIndex];
+      if (timeline.tokenEndTimeMs != null && tokenIndex < timeline.tokenEndTimeMs.length) {
+         long explicitEndMs = timeline.tokenEndTimeMs[tokenIndex];
+         if (explicitEndMs > tokenStartMs) {
+            long durationMs = explicitEndMs - tokenStartMs;
+            if (tokenIndex + 1 < tokenCount) {
+               long nextStartMs = timeline.tokenTimeMs[tokenIndex + 1];
+               if (nextStartMs > tokenStartMs) {
+                  durationMs = Math.min(durationMs, nextStartMs - tokenStartMs);
+               }
+            }
+            return Math.max(1L, durationMs);
+         }
+      }
+
       if (tokenIndex + 1 < tokenCount) {
          long nextStartMs = timeline.tokenTimeMs[tokenIndex + 1];
          if (nextStartMs > tokenStartMs) {
@@ -5237,10 +5353,20 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
             long activeTranslationHdrColor = useHdrHighlight ? this.hdrHighlightTextColor(translationAlpha, hdrProgress, this.hdrWhiteRatio) : 0L;
             holder.row.setRowVisualState(active, translationColor, translationColor, activeTranslationHdrColor, useHdrHighlight && hdrProgress > 0.001F, blurRadiusPx);
          } else {
-            boolean rainbowRow = active && rainbowOn;
+            // In per-char mode every lyric line keeps its own rainbow hues (active full strength,
+            // waiting/passed muted) so no line turns white or loses colours. In line-by-line mode
+            // only the active line takes its shared hue; other lines use a readable waiting ink.
+            boolean rainbowRow = rainbowOn && (active || this.monetRainbowPerChar);
             int rainbowStart = rainbowRow ? this.monetRowRainbowStart(holder.sourceIndex, holder.lineCodePointStart, false) : -1;
-            holder.row.setRowRainbow(rainbowStart >= 0 ? this.monetRainbowPalette : null, rainbowStart, this.monetRainbowPerChar);
-            int rowMainColor = waitingRow ? this.monetRainbowWaitingRowColor() : (active ? activeMainColor : inactiveMainColor);
+            int[] rowPalette = null;
+            if (rainbowStart >= 0) {
+               rowPalette = active ? this.monetRainbowPalette : this.monetWaitingRainbowPalette();
+            }
+            holder.row.setRowRainbow(rowPalette, rainbowStart, this.monetRainbowPerChar);
+            if (rainbowOn) {
+               holder.row.setRowRainbowPendingInk(this.monetRainbowPendingInkColor());
+            }
+            int rowMainColor = active ? activeMainColor : (rainbowOn ? this.monetRainbowMainWaitingColor() : inactiveMainColor);
             long activeMainHdrColor = useHdrHighlight ? this.hdrHighlightTextColor(1.0F, hdrProgress, this.hdrWhiteRatio) : 0L;
             holder.row.setRowVisualState(active, rowMainColor, rowMainColor, activeMainHdrColor, useHdrHighlight && hdrProgress > 0.001F, blurRadiusPx);
          }
@@ -5495,11 +5621,10 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
                   int activeColor;
                   int pendingColor;
                   if (this.monetRainbowEnabled) {
-                     // Rainbow (both line-by-line and per-character): unscanned text stays the
-                     // waiting colour (sky-blue in dark mode, white in light mode) until the scan
-                     // arrives, matching the per-character suffix treatment.
+                     // Rainbow: unscanned text stays readable with its waiting tint until the
+                     // scan arrives; per-character rows mute each character's own hue instead.
                      activeColor = MONET_RAINBOW_FINISHED_COLOR;
-                     pendingColor = this.monetRainbowActiveWaitingColor();
+                     pendingColor = this.monetRainbowMainWaitingColor();
                   } else {
                      activeColor = this.withColorAlpha(baseText, 1.0F);
                      pendingColor = this.withColorAlpha(baseText, KARAOKE_STANDBY_ALPHA);
@@ -5650,12 +5775,13 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
          fadeStartMs = Math.max(previousTimeMs, fadeStartMs);
       }
 
+      float standbyAlpha = this.monetRainbowEnabled ? MONET_RAINBOW_STANDBY_ALPHA : KARAOKE_STANDBY_ALPHA;
       if (renderPositionMs <= fadeStartMs) {
-         return KARAOKE_STANDBY_ALPHA;
+         return standbyAlpha;
       }
 
       float progress = this.clampAlpha((float)(renderPositionMs - fadeStartMs) / (float)Math.max(1L, sourceTimeMs - fadeStartMs));
-      return this.lerpAlpha(KARAOKE_STANDBY_ALPHA, 1.0F, progress);
+      return this.lerpAlpha(standbyAlpha, 1.0F, progress);
    }
 
    private float resolveSourceHdrHighlightProgress(int sourceIndex) {
@@ -5787,7 +5913,16 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
    }
 
    private float resolveStandbySourceAlpha(int sourceIndex) {
-      float base = this.isKaraokeSource(sourceIndex) ? KARAOKE_STANDBY_ALPHA : NON_TARGET_ALPHA;
+      float base;
+      if (this.monetRainbowEnabled) {
+         base = MONET_RAINBOW_STANDBY_ALPHA;
+         if (this.visualSourceIndex >= 0 && sourceIndex < this.visualSourceIndex) {
+            // Passed lines stay readable but clearly weaker than the next waiting line.
+            base *= 0.78F;
+         }
+      } else {
+         base = this.isKaraokeSource(sourceIndex) ? KARAOKE_STANDBY_ALPHA : NON_TARGET_ALPHA;
+      }
       return base * this.resolveDistanceAlphaFactor(sourceIndex);
    }
 
@@ -7091,6 +7226,9 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
    private static final class KaraokeTimeline {
       @NonNull
       final long[] tokenTimeMs;
+      /** End of each token's own sung duration, or null when the lyrics only carry word starts. */
+      @Nullable
+      final long[] tokenEndTimeMs;
       @NonNull
       final int[] tokenStartCodePoint;
       @NonNull
@@ -7106,8 +7244,9 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
        */
       long terminalEndMs = -1L;
 
-      KaraokeTimeline(@NonNull long[] tokenTimeMs, @NonNull int[] tokenStartCodePoint, @NonNull int[] tokenEndCodePoint, @NonNull int[] tokenVisibleCodePointCount, @NonNull int[] codePointVisibleOrdinalInToken, long averageGlyphIntervalMs) {
+      KaraokeTimeline(@NonNull long[] tokenTimeMs, @Nullable long[] tokenEndTimeMs, @NonNull int[] tokenStartCodePoint, @NonNull int[] tokenEndCodePoint, @NonNull int[] tokenVisibleCodePointCount, @NonNull int[] codePointVisibleOrdinalInToken, long averageGlyphIntervalMs) {
          this.tokenTimeMs = tokenTimeMs;
+         this.tokenEndTimeMs = tokenEndTimeMs;
          this.tokenStartCodePoint = tokenStartCodePoint;
          this.tokenEndCodePoint = tokenEndCodePoint;
          this.tokenVisibleCodePointCount = tokenVisibleCodePointCount;
@@ -7406,6 +7545,7 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
       private int currentSolidColor = -15066598;
       @Nullable
       private int[] rowRainbowPalette = null;
+      private int rowRainbowPendingInk = 0xFF202428;
       private int rowRainbowStart = 0;
       private boolean rowRainbowActive = false;
       private boolean rowRainbowPerChar = true;
@@ -7414,6 +7554,7 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
       private int[] rowRainbowPaletteIndices = null;
       private int visibleCodePointCount = 0;
       private int[] perLetterRainbowColorScratch = new int[8];
+      private int[] perLetterRainbowPendingScratch = new int[8];
       private float[] perLetterRainbowStartScratch = new float[8];
       private float[] perLetterRainbowEndScratch = new float[8];
       @NonNull
@@ -8112,6 +8253,15 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
          setRowRainbow(palette, startIndex, perChar, null);
       }
 
+      void setRowRainbowPendingInk(int color) {
+         this.rowRainbowPendingInk = color;
+      }
+
+      private int muteRainbowColor(int rainbow) {
+         int alpha = rainbow & 0xFF000000;
+         return alpha | (NowPlayingLyricsTickerView.blendRgbColor(rainbow, this.rowRainbowPendingInk, MONET_RAINBOW_PENDING_DARKEN) & 0x00FFFFFF);
+      }
+
       void setRowRainbow(@Nullable int[] palette, int startIndex, boolean perChar, @Nullable int[] paletteIndices) {
          if (palette == null || palette.length == 0) {
             this.rowRainbowPalette = null;
@@ -8164,6 +8314,21 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
          }
          int codePointStart = glyphIndex >= 0 && glyphIndex < this.glyphCodePointStart.length ? this.glyphCodePointStart[glyphIndex] : 0;
          int rainbow = this.resolveCodePointRainbowColor(codePointStart);
+         int alpha = this.currentSolidColor & 0xFF000000;
+         return alpha != 0 ? (alpha | (rainbow & 0x00FFFFFF)) : rainbow;
+      }
+
+      /** Own palette hue of a glyph even in line-by-line mode (used for the unsung suffix). */
+      private int resolveGlyphOwnRainbowColor(int glyphIndex) {
+         int[] palette = this.rowRainbowPalette;
+         if (!this.rowRainbowActive || palette == null || palette.length == 0) {
+            return this.currentSolidColor;
+         }
+         int codePointStart = glyphIndex >= 0 && glyphIndex < this.glyphCodePointStart.length ? this.glyphCodePointStart[glyphIndex] : 0;
+         int ordinal = codePointStart >= 0 && codePointStart < this.codePointVisibleOrdinal.length
+               ? this.codePointVisibleOrdinal[codePointStart] : codePointStart;
+         int length = palette.length;
+         int rainbow = palette[((this.rowRainbowStart + Math.max(0, ordinal)) % length + length) % length];
          int alpha = this.currentSolidColor & 0xFF000000;
          return alpha != 0 ? (alpha | (rainbow & 0x00FFFFFF)) : rainbow;
       }
@@ -8316,16 +8481,20 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
                int alphaMask = revealedColor & 0xFF000000;
                int opaqueRainbow = alphaMask | (rainbow & 0x00FFFFFF);
                if (this.rowRainbowPerChar) {
-                  // Per-character: characters reached by the scan keep their own rainbow hue;
-                  // unscanned characters use the waiting colour passed as pendingColor.
+                  // Per-character: reached characters keep their full rainbow hue; unreached
+                  // characters keep a muted version of their own hue instead of turning white,
+                  // so the line never looks like it lost colours.
                   glyphRevealedColor = alphaMask | (rainbow & 0x00FFFFFF);
                   glyphFinishedColor = opaqueRainbow;
+                  glyphPendingColor = alphaMask | (this.muteRainbowColor(rainbow) & 0x00FFFFFF);
                } else {
                   // Line by line: reached characters share the line hue, while the unscanned
-                  // suffix keeps the same waiting colour as the per-character mode (passed in
-                  // as pendingColor) until the scan reaches it.
+                  // suffix keeps each character's own muted rainbow hue (same as per-character
+                  // mode) so it shows colours in both light and dark themes instead of one wash.
                   glyphRevealedColor = opaqueRainbow;
                   glyphFinishedColor = opaqueRainbow;
+                  int ownRainbow = this.resolveGlyphOwnRainbowColor(i);
+                  glyphPendingColor = alphaMask | (this.muteRainbowColor(ownRainbow) & 0x00FFFFFF);
                }
             }
             if (runStart >= safeVisibleCount) {
@@ -8390,6 +8559,7 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
          int letterCount = glyph.getLetterCount();
          if (this.perLetterRainbowColorScratch.length < letterCount) {
             this.perLetterRainbowColorScratch = new int[letterCount];
+            this.perLetterRainbowPendingScratch = new int[letterCount];
             this.perLetterRainbowStartScratch = new float[letterCount];
             this.perLetterRainbowEndScratch = new float[letterCount];
          }
@@ -8404,6 +8574,7 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
             letterCodePoint = Math.max(0, Math.min(this.visibleCharCount - 1, letterCodePoint));
             int hue = this.resolveCodePointRainbowColor(letterCodePoint);
             this.perLetterRainbowColorScratch[letter] = alphaMask | (hue & 0x00FFFFFF);
+            this.perLetterRainbowPendingScratch[letter] = alphaMask | (this.muteRainbowColor(hue) & 0x00FFFFFF);
             float left = letterCodePoint < this.codePointLeftPx.length
                   ? this.codePointLeftPx[letterCodePoint] - runLeftPx : 0.0F;
             int nextCodePoint = letter + 1 < letterCount
@@ -8420,6 +8591,7 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
             this.perLetterRainbowEndScratch[letter] = Math.max(left, right);
          }
          glyph.setPerLetterRainbow(this.perLetterRainbowColorScratch,
+               this.perLetterRainbowPendingScratch,
                this.perLetterRainbowStartScratch, this.perLetterRainbowEndScratch,
                letterCount, scanFrontPx, this.karaokeScanFeatherPx);
       }
@@ -8735,11 +8907,28 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
 
       private long resolveTokenDurationMs(@NonNull KaraokeTimeline timeline, int tokenIndex, int tokenCount) {
          long tokenStartMs = timeline.tokenTimeMs[tokenIndex];
+         if (timeline.tokenEndTimeMs != null && tokenIndex < timeline.tokenEndTimeMs.length) {
+            long explicitEndMs = timeline.tokenEndTimeMs[tokenIndex];
+            if (explicitEndMs > tokenStartMs) {
+               long durationMs = explicitEndMs - tokenStartMs;
+               if (tokenIndex + 1 < tokenCount) {
+                  long nextStartMs = timeline.tokenTimeMs[tokenIndex + 1];
+                  if (nextStartMs > tokenStartMs) {
+                     durationMs = Math.min(durationMs, nextStartMs - tokenStartMs);
+                  }
+               }
+               return Math.max(1L, durationMs);
+            }
+         }
+
          if (tokenIndex + 1 < tokenCount) {
             long nextStartMs = timeline.tokenTimeMs[tokenIndex + 1];
             if (nextStartMs > tokenStartMs) {
                return nextStartMs - tokenStartMs;
             }
+         } else if (timeline.terminalEndMs > tokenStartMs) {
+            // Last word of the line: honour the held note instead of borrowing the previous word.
+            return timeline.terminalEndMs - tokenStartMs;
          }
 
          if (tokenIndex > 0) {

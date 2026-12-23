@@ -6,7 +6,7 @@ mod long_note;
 mod motion;
 mod poster;
 mod preparation;
-mod rainbow;
+pub(crate) mod rainbow;
 mod rail;
 mod rail_gpu;
 pub use rail_gpu::{FilteredMask, MaskFilter, Pass as RailPass};
@@ -27,6 +27,11 @@ pub(crate) use text::Raster;
 /// Rasterized one-line label for other canvas styles (reuses Monet's font shaping and swash blitter).
 pub(crate) fn raster_line(text: &str, px: f32, color: iced_core::Color) -> Option<Raster> {
     text::raster(text, px.max(4.0), px.max(4.0) * 1.22, crate::BOLD, color, 2.0)
+}
+
+/// Rasterized one-line label with a different colour per visible character (rainbow styles).
+pub(crate) fn raster_rainbow_line(text: &str, px: f32, colors: &[iced_core::Color]) -> Option<Raster> {
+    text::raster_colored(text, px.max(4.0), px.max(4.0) * 1.22, crate::BOLD, colors, 2.0)
 }
 pub use tuning::manifest;
 

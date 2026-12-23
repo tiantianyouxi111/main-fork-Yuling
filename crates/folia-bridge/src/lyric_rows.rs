@@ -5,6 +5,10 @@
 pub(crate) struct Rows {
     pub times: Vec<i64>,
     pub ends: Vec<i32>,
+    /// End time of every covered token (same length as `times`). Keeping the parser's word
+    /// durations lets the renderer hold a long note for its real length instead of stretching
+    /// the sweep to the next word or cutting a fast rap word short.
+    pub end_times: Vec<i64>,
     pub word_end_ms: i64,
     pub line_end_ms: i64,
 }
@@ -20,32 +24,62 @@ pub(crate) fn cover(text: &str, line_start: f64, line_end: f64, words: &[(String
     let ms = |seconds: f64| (seconds * 1000.).round() as i64;
     let mut bytes = 0;
     let mut points = 0;
+    let total_points = text.chars().count() as i32;
     let mut times = Vec::with_capacity(words.len());
     let mut ends = Vec::with_capacity(words.len());
-    let mut pending: Option<f64> = None;
-    for (word, start, _end) in words {
+    let mut end_times = Vec::with_capacity(words.len());
+    // Start/end of a run of words that could not be matched verbatim. They are merged into the
+    // next match so their characters still get sung at the right moment, never skipped.
+    let mut pending: Option<(f64, f64)> = None;
+    let mut last_time = i64::MIN;
+    for (word, start, end_time) in words {
         if word.is_empty() {
             continue;
         }
         let Some(rest) = text.get(bytes..) else { break };
         let Some(at) = rest.find(word.as_str()) else {
-            pending.get_or_insert(*start);
+            let slot = pending.get_or_insert((*start, *end_time));
+            slot.0 = slot.0.min(*start);
+            slot.1 = slot.1.max(*end_time);
             continue;
         };
         let end = at + word.len();
         points += rest[..end].chars().count() as i32;
         bytes += end;
-        times.push(ms(pending.take().unwrap_or(*start)));
+        let (token_start, token_end) = match pending.take() {
+            Some((pending_start, pending_end)) => (pending_start.min(*start), pending_end.max(*end_time)),
+            None => (*start, *end_time),
+        };
+        let stamp = ms(token_start).max(last_time);
+        let stop = ms(token_end).max(stamp);
+        last_time = stamp;
+        times.push(stamp);
         ends.push(points);
+        end_times.push(stop);
     }
     if times.is_empty() && !text.is_empty() {
+        let last_word_end = words.last().map_or(line_end, |(_, _, end)| *end);
         times.push(ms(line_start));
-        ends.push(text.chars().count() as i32);
+        ends.push(total_points);
+        end_times.push(ms(last_word_end).max(ms(line_start)));
+    } else if let Some(&last_end) = ends.last() {
+        if last_end < total_points {
+            if let Some((pending_start, pending_end)) = pending {
+                let stamp = ms(pending_start).max(last_time);
+                times.push(stamp);
+                ends.push(total_points);
+                end_times.push(ms(pending_end).max(stamp));
+            } else if let Some(last_end_slot) = ends.last_mut() {
+                // Only trailing spaces/punctuation were left after the final matched word.
+                *last_end_slot = total_points;
+            }
+        }
     }
     let last_word_end = words.last().map_or(line_end, |(_, _, end)| *end);
     Rows {
         times,
         ends,
+        end_times,
         word_end_ms: ms(last_word_end),
         line_end_ms: ms(line_end.max(last_word_end)),
     }
@@ -117,6 +151,31 @@ mod tests {
         let rows = cover(text, 0.5, 1.6, &words);
         assert_eq!(rows.times, vec![500, 1200]);
         assert_eq!(*rows.ends.last().unwrap(), chars(text));
+    }
+
+    /// 末尾有词对不上时，尾部文字也必须被最后一个区间盖住，并保留自己的结束时间。
+    #[test]
+    fn covers_trailing_unmatched_words_and_keeps_end_times() {
+        let text = "握住我的手";
+        let words = vec![
+            ("握住".to_owned(), 1.0, 1.4),
+            ("我的".to_owned(), 1.4, 1.8),
+            ("手不匹配".to_owned(), 1.8, 2.8),
+        ];
+        let rows = cover(text, 1.0, 2.8, &words);
+        assert_eq!(*rows.ends.last().unwrap(), chars(text));
+        assert_eq!(rows.times.len(), rows.end_times.len());
+        assert_eq!(rows.end_times.last().copied(), Some(2800));
+        assert!(rows.end_times.windows(2).all(|w| w[1] >= w[0]));
+    }
+
+    /// 词级时长（长音）要逐一保留，不能在桥接层丢掉。
+    #[test]
+    fn preserves_word_durations_for_long_notes() {
+        let text = "爱";
+        let words = vec![("爱".to_owned(), 2.0, 5.5)];
+        let rows = cover(text, 2.0, 5.5, &words);
+        assert_eq!(rows.end_times, vec![5500]);
     }
 
     /// 空句不能崩，也不能返回垃圾区间。

@@ -12,7 +12,7 @@ use iced_core::{Point, Rectangle, Size, Vector};
 use iced_widget::canvas::{Frame, Image, Path, Stroke, Text};
 
 use crate::styles::glow::scale_around;
-use crate::styles::monet::{Raster, raster_line};
+use crate::styles::monet::{Raster, rainbow, raster_line, raster_rainbow_line};
 use crate::{Scene, color};
 
 pub use envelopes::{
@@ -83,6 +83,37 @@ impl Cache {
         cache.push((text.to_owned(), px_bits, key, raster.clone()));
         Some(raster)
     }
+
+    /// Rasterised word with one hue per visible grapheme, cached by palette offset. Every scatter
+    /// animation only translates/rotates/scales this image, avoiding per-frame glyph shaping.
+    fn rainbow_raster(&self, text: &str, px: f32, scene: &Scene<'_>, offset: usize) -> Option<Raster> {
+        let bg = scene.theme.background;
+        let luminance = 0.2126 * f32::from(bg.r) + 0.7152 * f32::from(bg.g) + 0.0722 * f32::from(bg.b);
+        let key = 0x8000_0000u32
+            | ((luminance > 150.0) as u32) << 30
+            | (offset as u32 % rainbow::PALETTE.len() as u32);
+        let px_bits = px.to_bits();
+        {
+            let cache = self.rasters.borrow();
+            if let Some((_, _, _, raster)) = cache
+                .iter()
+                .find(|(held, held_px, held_key, _)| held == text && *held_px == px_bits && *held_key == key)
+            {
+                return Some(raster.clone());
+            }
+        }
+        let colors: Vec<iced_core::Color> = rainbow::cycle(scene, offset)
+            .into_iter()
+            .map(|c| iced_core::Color::from_rgb8(c.r, c.g, c.b))
+            .collect();
+        let raster = raster_rainbow_line(text, px, &colors)?;
+        let mut cache = self.rasters.borrow_mut();
+        if cache.len() >= 96 {
+            cache.remove(0);
+        }
+        cache.push((text.to_owned(), px_bits, key, raster.clone()));
+        Some(raster)
+    }
 }
 
 impl Cache {
@@ -126,6 +157,15 @@ pub fn draw(scene: &Scene<'_>, cache: &mut Cache, frame: &mut Frame, size: Size)
         return;
     };
     let line = &scene.lyrics.lines[index];
+    let rainbow_offset = if rainbow::enabled(scene) {
+        let visible_before: usize = scene.lyrics.lines[..index]
+            .iter()
+            .map(|line| line.text.chars().filter(|ch| !ch.is_whitespace()).count())
+            .sum();
+        Some((rainbow::base(scene) + visible_before) % rainbow::PALETTE.len())
+    } else {
+        None
+    };
     let scale = scene.font_scale;
     let layout = cache.layout(line, size, scale, scene.theme.intensity, 0, envelopes::WIDTH_RATIO);
     let timing = timing_of(line);
@@ -169,6 +209,7 @@ pub fn draw(scene: &Scene<'_>, cache: &mut Cache, frame: &mut Frame, size: Size)
                     motion_energy,
                     index: placement_index,
                     chorus: line.is_chorus,
+                    rainbow_offset,
                     cache: &*cache,
                 };
                 placement_index += 1;
@@ -210,6 +251,7 @@ struct Paint<'a> {
     motion_energy: f64,
     index: usize,
     chorus: bool,
+    rainbow_offset: Option<usize>,
     cache: &'a Cache,
 }
 
@@ -228,6 +270,7 @@ fn paint(frame: &mut Frame, placement: &Placement, paint: &Paint<'_>) {
         motion_energy,
         index,
         chorus,
+        rainbow_offset,
         cache,
     } = *paint;
     let posed = motion(
@@ -272,21 +315,39 @@ fn paint(frame: &mut Frame, placement: &Placement, paint: &Paint<'_>) {
                     .with_color(color(scene.theme.accent, (0.45 * (1.0 - f64::from(progress)) * posed.alpha * opacity) as f32)),
             );
         }
-        paint_glow(frame, scene, placement, posed.glow * opacity, font_px, (glow, 1.0 + energy * 0.22));
-        let body = scene.theme.primary.mix(scene.theme.accent, posed.mix as f32);
+        let placement_rainbow_offset = rainbow_offset
+            .map(|offset| (offset + placement.visible_start) % rainbow::PALETTE.len());
+        let glow_tint = placement_rainbow_offset.map(|offset| rainbow::color_at(scene, offset, 0));
+        paint_glow(frame, scene, placement, posed.glow * opacity, font_px, (glow, 1.0 + energy * 0.22), glow_tint);
         let alpha = (posed.alpha * opacity) as f32;
-        let resting = status(scene.time, timing, placement.start, placement.end) == Status::Passed
-            && posed.mix < 0.035
-            && posed.glow <= 0.02;
-        let raster = if resting { cache.word_raster(&placement.text, font_px, body) } else { None };
-        if let Some(raster) = raster {
-            let bounds = Rectangle::new(
-                Point::new(-raster.width * 0.5, -raster.height * 0.5),
-                Size::new(raster.width, raster.height),
-            );
-            frame.draw_image(bounds, Image::new(raster.handle).opacity(alpha));
+        if let Some(offset) = placement_rainbow_offset {
+            // Rainbow mode: each grapheme keeps its own hue; timing still controls fade, glow,
+            // scale and the chorus ripple exactly as the original single-colour path.
+            if let Some(raster) = cache.rainbow_raster(&placement.text, font_px, scene, offset) {
+                let bounds = Rectangle::new(
+                    Point::new(-raster.width * 0.5, -raster.height * 0.5),
+                    Size::new(raster.width, raster.height),
+                );
+                frame.draw_image(bounds, Image::new(raster.handle).opacity(alpha));
+            } else {
+                let tint = rainbow::color_at(scene, offset, 0);
+                fill(frame, &placement.text, 0.0, color(tint, alpha), font_px);
+            }
         } else {
-            fill(frame, &placement.text, 0.0, color(body, alpha), font_px);
+            let body = scene.theme.primary.mix(scene.theme.accent, posed.mix as f32);
+            let resting = status(scene.time, timing, placement.start, placement.end) == Status::Passed
+                && posed.mix < 0.035
+                && posed.glow <= 0.02;
+            let raster = if resting { cache.word_raster(&placement.text, font_px, body) } else { None };
+            if let Some(raster) = raster {
+                let bounds = Rectangle::new(
+                    Point::new(-raster.width * 0.5, -raster.height * 0.5),
+                    Size::new(raster.width, raster.height),
+                );
+                frame.draw_image(bounds, Image::new(raster.handle).opacity(alpha));
+            } else {
+                fill(frame, &placement.text, 0.0, color(body, alpha), font_px);
+            }
         }
     });
 }
@@ -298,6 +359,7 @@ fn paint_glow(
     glow: f64,
     font_px: f32,
     glow_scale: (f64, f64),
+    tint_hint: Option<folia_core::Rgb>,
 ) {
     let (glow_scale, blur) = glow_scale;
     if glow <= 0.02 {
@@ -305,7 +367,7 @@ fn paint_glow(
     }
     // One scaled halo per active word. The desktop version splits Latin glyphs into text-shadow
     // spans; a single canvas text pass gives the same soft halo without N paragraph layouts.
-    let tint = color(scene.theme.accent, 1.0);
+    let tint = color(tint_hint.unwrap_or(scene.theme.accent), 1.0);
     let spread = (1.08 * blur) as f32;
     frame.with_save(|frame| {
         frame.scale(spread);

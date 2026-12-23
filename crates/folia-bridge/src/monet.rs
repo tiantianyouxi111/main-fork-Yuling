@@ -185,6 +185,8 @@ pub struct MonetTickerLine {
     pub line_end_ms: i64,
     pub word_times: Vec<i64>,
     pub word_ends: Vec<i32>,
+    /// 每个词自己的结束时刻（与 `word_times` 等长）：长音按真实时长走，rap 不被下一词拖慢。
+    pub word_end_times_ms: Vec<i64>,
 }
 
 fn ticker_line(line: &folia_core::Line) -> MonetTickerLine {
@@ -199,6 +201,7 @@ fn ticker_line(line: &folia_core::Line) -> MonetTickerLine {
         line_end_ms: rows.line_end_ms,
         word_times: rows.times,
         word_ends: rows.ends,
+        word_end_times_ms: rows.end_times,
     }
 }
 

@@ -16,7 +16,7 @@ use folia_core::Rgb;
 use crate::Scene;
 
 /// 红 橙 黄 绿 青 蓝 紫
-pub(super) const PALETTE: [Rgb; 7] = [
+pub(crate) const PALETTE: [Rgb; 7] = [
     Rgb::hex(0xe53935),
     Rgb::hex(0xf57c00),
     Rgb::hex(0xd9a400),
@@ -49,7 +49,7 @@ fn song_key(scene: &Scene<'_>) -> u64 {
 }
 
 /// The palette index the song's first line uses under rainbow colouring.
-pub(super) fn base(scene: &Scene<'_>) -> usize {
+pub(crate) fn base(scene: &Scene<'_>) -> usize {
     let count = scene.lyrics.lines.len();
     if scene.preview || count == 0 {
         return 0;
@@ -74,6 +74,34 @@ pub(super) fn base(scene: &Scene<'_>) -> usize {
     cursor.last = Some(key);
     cursor.next = (base + count) % PALETTE.len();
     base
+}
+
+/// Whether the current style should draw per-character rainbow lyrics.
+pub(crate) fn enabled(scene: &Scene<'_>) -> bool {
+    scene.tuning.flag(super::tuning::manifest(), "rainbowLyrics")
+}
+
+/// Palette colour `offset + ordinal` (both wrap around the seven hues), adapted to the theme.
+/// Light themes blend the hues slightly towards the ink colour so yellow/green stay readable on
+/// bright paper and custom backgrounds; dark themes keep the original vivid palette.
+pub(crate) fn color_at(scene: &Scene<'_>, offset: usize, ordinal: usize) -> Rgb {
+    let raw = PALETTE[(offset.saturating_add(ordinal)) % PALETTE.len()];
+    let bg = scene.theme.background;
+    let luminance = 0.2126 * f32::from(bg.r) + 0.7152 * f32::from(bg.g) + 0.0722 * f32::from(bg.b);
+    if luminance > 150.0 {
+        raw.mix(Rgb::hex(0x1c1917), 0.26)
+    } else {
+        raw
+    }
+}
+
+/// One palette cycle starting at `offset`, already adapted to the theme.
+pub(crate) fn cycle(scene: &Scene<'_>, offset: usize) -> [Rgb; 7] {
+    let mut out = [Rgb::hex(0); 7];
+    for (i, slot) in out.iter_mut().enumerate() {
+        *slot = color_at(scene, offset, i);
+    }
+    out
 }
 
 #[cfg(test)]

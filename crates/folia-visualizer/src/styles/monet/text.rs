@@ -248,6 +248,151 @@ pub(super) fn raster(text: &str, px: f32, line_height: f32, font: Font, color: C
     })
 }
 
+/// Colour-per-visible-character variant of `raster`: picks `colors[visible_ordinal % len]` for
+/// each glyph so rainbow styles can reuse one cached image per line instead of one draw call per
+/// character (important for the low-end tablet's frame time).
+pub(super) fn raster_colored(
+    text: &str,
+    px: f32,
+    line_height: f32,
+    font: Font,
+    colors: &[Color],
+    scale: f32,
+) -> Option<Raster> {
+    if colors.is_empty() {
+        return None;
+    }
+    let synthetic = (font.style != iced_core::font::Style::Normal).then(slanted_faces);
+    let (pixels, w, h, pad, missing) = coverage_colored(text, px, line_height, font, scale, synthetic, colors)?;
+    Some(Raster {
+        handle: Handle::from_rgba(w, h, pixels),
+        width: w as f32 / scale,
+        height: h as f32 / scale,
+        left: pad / scale,
+        missing,
+    })
+}
+
+fn visible_prefix(text: &str) -> Vec<usize> {
+    let mut map = vec![0usize; text.len() + 1];
+    let mut count = 0usize;
+    for (index, ch) in text.char_indices() {
+        map[index] = count;
+        if !ch.is_whitespace() {
+            count += 1;
+        }
+        let next = index + ch.len_utf8();
+        for slot in map.iter_mut().take(next + 1).skip(index + 1) {
+            *slot = count;
+        }
+    }
+    map[text.len()] = count;
+    map
+}
+
+fn coverage_colored(
+    text: &str,
+    px: f32,
+    line_height: f32,
+    font: Font,
+    scale: f32,
+    synthetic: Option<&HashSet<fontdb::ID>>,
+    colors: &[Color],
+) -> Option<(Vec<u8>, u32, u32, f32, usize)> {
+    with_fonts(|system| {
+        let metrics = ct::Metrics::new(px * scale, line_height * scale);
+        let mut buffer = ct::Buffer::new(system, metrics);
+        buffer.set_size(system, None, None);
+        buffer.set_text(system, text, &to_attributes(font), ct::Shaping::Advanced, None);
+        buffer.shape_until_scroll(system, false);
+        let pad = (px * 0.4 * scale).ceil();
+        let starts = line_starts(text);
+        let width = buffer
+            .layout_runs()
+            .map(|run| {
+                let base = starts.get(run.line_i).copied().unwrap_or(0);
+                let extra: f32 = run
+                    .glyphs
+                    .iter()
+                    .map(|g| missing_cjk_advance(text, base + g.start, base + g.end, g.w, g.font_size))
+                    .sum();
+                run.line_w + extra
+            })
+            .fold(0.0_f32, f32::max);
+        let (w, h) = ((width + pad * 2.0).ceil().max(1.0) as u32, (line_height * scale).ceil().max(1.0) as u32);
+        let pixels = (w as usize).checked_mul(h as usize)?;
+        if pixels > 1024 * 1024 {
+            return None;
+        }
+        let mut rgba = vec![0u8; pixels * 4];
+        let visible = visible_prefix(text);
+        let mut missing = 0;
+        thread_local! {
+            static GLYPHS: std::cell::RefCell<(ct::SwashCache, std::collections::VecDeque<ct::CacheKey>)> =
+                std::cell::RefCell::new((ct::SwashCache::new(), std::collections::VecDeque::new()));
+        }
+        GLYPHS.with_borrow_mut(|(swash, order)| {
+            for run in buffer.layout_runs() {
+                let base = starts.get(run.line_i).copied().unwrap_or(0);
+                let mut extra_x = 0.0_f32;
+                for glyph in run.glyphs {
+                    missing += usize::from(glyph.glyph_id == 0);
+                    let fix = missing_cjk_advance(text, base + glyph.start, base + glyph.end, glyph.w, glyph.font_size);
+                    let mut physical = glyph.physical((pad + extra_x, run.line_y), 1.0);
+                    extra_x += fix;
+                    if synthetic.is_some_and(|ids| ids.contains(&glyph.font_id)) {
+                        physical.cache_key.flags |= ct::CacheKeyFlags::FAKE_ITALIC;
+                    }
+                    if !swash.image_cache.contains_key(&physical.cache_key) {
+                        if order.len() >= 384
+                            && let Some(old) = order.pop_front()
+                        {
+                            swash.image_cache.remove(&old);
+                        }
+                        order.push_back(physical.cache_key);
+                    }
+                    let Some(image) = swash.get_image(system, physical.cache_key) else { continue };
+                    let ordinal = visible.get(base + glyph.start).copied().unwrap_or(0);
+                    let color = colors[ordinal % colors.len()];
+                    let [r, g, b, a] = color.into_rgba8();
+                    blit_colored(&mut rgba, w, h, physical.x, physical.y, image, [r, g, b, a]);
+                }
+            }
+        });
+        Some((rgba, w, h, pad, missing))
+    })
+}
+
+fn blit_colored(rgba: &mut [u8], w: u32, h: u32, x: i32, y: i32, image: &ct::SwashImage, color: [u8; 4]) {
+    let place = image.placement;
+    for row in 0..place.height as i32 {
+        for col in 0..place.width as i32 {
+            let (dx, dy) = (x + place.left + col, y - place.top + row);
+            if dx < 0 || dy < 0 || dx >= w as i32 || dy >= h as i32 {
+                continue;
+            }
+            let src = (row * place.width as i32 + col) as usize;
+            let coverage = match image.content {
+                ct::SwashContent::Mask => image.data.get(src).copied(),
+                ct::SwashContent::Color => image.data.get(src * 4 + 3).copied(),
+                ct::SwashContent::SubpixelMask => image.data.get(src * 4 + 1).copied(),
+            };
+            let coverage = coverage.unwrap_or(0);
+            if coverage == 0 {
+                continue;
+            }
+            let alpha = (u16::from(coverage) * u16::from(color[3]) / 255) as u8;
+            let slot = (dy as u32 * w + dx as u32) as usize * 4;
+            if alpha >= rgba[slot + 3] {
+                rgba[slot] = color[0];
+                rgba[slot + 1] = color[1];
+                rgba[slot + 2] = color[2];
+                rgba[slot + 3] = alpha;
+            }
+        }
+    }
+}
+
 pub(super) fn coverage(
     text: &str,
     px: f32,
