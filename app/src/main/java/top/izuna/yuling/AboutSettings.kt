@@ -130,7 +130,7 @@ internal fun AboutSettingsSection(dark: Boolean, interactive: Boolean) {
         WindowGroup("关于", dark) {
             AboutInfo("屿灵", "版本 $version", ink)
             AboutInfo("本项目基于 Folia-rust 二次开发", null, ink)
-            AboutInfo("包名", "top.izuna.Yuling", ink)
+            AboutInfo("包名", context.packageName, ink)
             var copiedGroup by remember { mutableStateOf(false) }
             var copiedChannel by remember { mutableStateOf(false) }
             LaunchedEffect(copiedGroup) { if (copiedGroup) { delay(1600); copiedGroup = false } }

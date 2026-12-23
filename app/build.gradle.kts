@@ -164,6 +164,7 @@ android {
         // 结果包里有地址、界面上却写「未配置」。资源字符串不参与内联，每次合并都是最新的。
         resValue("string", "update_source", updateSource.ifBlank { "none" })
         ndk { abiFilters += targetAbi }
+        manifestPlaceholders["appLabel"] = "屿灵"
     }
     val storePath = releaseProperty("RELEASE_STORE_FILE", "storeFile")
     val storePassword = releaseProperty("RELEASE_STORE_PASSWORD", "storePassword")
@@ -184,6 +185,12 @@ android {
         }
     }
     buildTypes {
+        debug {
+            // Debug builds install side by side with the release build (different package id
+            // and launcher label) instead of trying to overwrite it.
+            applicationIdSuffix = ".debug"
+            manifestPlaceholders["appLabel"] = "屿灵 Debug"
+        }
         release {
             isMinifyEnabled = false
             isShrinkResources = false
