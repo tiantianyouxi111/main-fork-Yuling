@@ -105,8 +105,12 @@ internal fun MusicBarBubble(
     val viewport = LocalLyricsViewport.current
     val navigation = LocalCornerNavigation.current
     val lyricsStyle = LyricsStyleStore.ensureLoaded(LocalContext.current)
+    // 心象 / 镜台 are full-stage visualizers: never fuse the player card onto their stage.
+    val stagePage = (lyricsStyle == "cadenza" || lyricsStyle == "diorama") &&
+        navigation?.lyricsRequested == true
     val fused = viewport.landscape && navigation?.lyricsRequested == true &&
-        lyricsStyle != "nebbia" && lyricsStyle != "candy" && lyricsStyle != "hanabi"
+        lyricsStyle != "nebbia" && lyricsStyle != "candy" && lyricsStyle != "hanabi" &&
+        lyricsStyle != "cadenza" && lyricsStyle != "diorama"
     val flight = remember { DockFlight(dockLeft) }
     val motion = remember { CornerMotion(bottomOrigin = true, initiallyOpen = expanded, flight = flight) }
     val frame = remember { mutableIntStateOf(0) }
@@ -142,10 +146,10 @@ internal fun MusicBarBubble(
     val travelling by remember { derivedStateOf { frame.intValue; !motion.docked } }
     val active = opened || travelling
     val lyricsHeld = lyrics.entry != null
-    LaunchedEffect(expanded) { if (!expanded) queueOpen = false }
-    SideEffect { navigation?.queueOpen = queueOpen && expanded && !reflowing }
+    LaunchedEffect(expanded, stagePage) { if (!expanded || stagePage) queueOpen = false }
+    SideEffect { navigation?.queueOpen = queueOpen && expanded && !reflowing && !stagePage }
     DisposableEffect(navigation) { onDispose { navigation?.queueOpen = false } }
-    PinMusicBarSide(lyricsHeld || reflowing || queueOpen)
+    PinMusicBarSide(!stagePage && (lyricsHeld || reflowing || queueOpen))
     // Wake against the last intent actually stepped, including A → B → A between frames.
     LaunchedEffect(motion) {
         fun intent() = BubbleIntent(openIntent, dockIntent, pressed, geometry, gate?.pinned == true)
@@ -224,7 +228,8 @@ internal fun MusicBarBubble(
         (lyricsStyle == "nebbia" || lyricsStyle == "candy" || lyricsStyle == "hanabi") && navigation?.lyricsMenuOpen == true
     val hideForImmersive = !fused && navigation?.nebbiaChromeHidden == true &&
         navigation.lyricsRequested && !seekHeld && !queueOpen && !pressed
-    val hideBar = hideForLyricsMenu || hideForImmersive
+    val hideForStagePage = stagePage
+    val hideBar = hideForLyricsMenu || hideForImmersive || hideForStagePage
     val menuVisibility by animateFloatAsState(
         targetValue = if (hideBar) 0f else 1f,
         animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
@@ -241,8 +246,8 @@ internal fun MusicBarBubble(
     DisposableEffect(clearance, navigation) { onDispose {
         clearance?.panel=Rect.Zero
     } }
-    BackHandler(expanded && !queueOpen && !lyricsHeld && navigation?.modalOpen != true && navigation?.insideAlbum != true) { onExpanded(false) }
-    Box(Modifier.fillMaxSize().graphicsLayer {
+    BackHandler(expanded && !hideForStagePage && !queueOpen && !lyricsHeld && navigation?.modalOpen != true && navigation?.insideAlbum != true) { onExpanded(false) }
+    if (!hideForStagePage) Box(Modifier.fillMaxSize().graphicsLayer {
         alpha = menuVisibility
         translationY = (1f - menuVisibility) * 20.dp.toPx()
     }) {

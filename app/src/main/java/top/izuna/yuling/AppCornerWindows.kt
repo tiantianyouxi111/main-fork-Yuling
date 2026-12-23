@@ -29,6 +29,7 @@ import top.izuna.yuling.bridge.*
 import top.izuna.yuling.spatial.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -61,6 +62,9 @@ internal fun AppCornerWindows(bridge: FoliaBridge,playerInFront: Boolean,player:
         }
     }
     val navigation=remember {CornerNavigation()}
+    val lyricsStyle = LyricsStyleStore.ensureLoaded(context)
+    // 心象 / 镜台 own the whole playback stage: no corner account button, just back and settings.
+    val stagePlayback = (lyricsStyle == "cadenza" || lyricsStyle == "diorama") && navigation.lyricsRequested
     val searchScope=rememberCoroutineScope()
     // Session used when the home wall has no spatial items (local empty state, custom sources, guest).
     val fallbackSearchSession=remember(bridge) {
@@ -126,6 +130,15 @@ internal fun AppCornerWindows(bridge: FoliaBridge,playerInFront: Boolean,player:
         }
     }
     LaunchedEffect(playerInFront) { if(playerInFront) requested=null }
+    LaunchedEffect(stagePlayback) {
+        if (stagePlayback) {
+            requested = null
+            // If the user switched into a stage style mid-playback, wait for the old
+            // right-side card to finish un-fusing, then re-dock the settings gear.
+            snapshotFlow { navigation.cardFusion <= 0f }.first { it }
+            layoutSignal++
+        }
+    }
     LaunchedEffect(navigation.searchOpen) { if (navigation.searchOpen) requested = null }
     LaunchedEffect(requested) { if (requested != null) navigation.closeSearch() }
     SideEffect {navigation.modalOpen=(owner!=null && !playerInFront) || navigation.searchOpen || app.lyricsSettingsOpen}
@@ -158,6 +171,7 @@ internal fun AppCornerWindows(bridge: FoliaBridge,playerInFront: Boolean,player:
                 val end=rightAnchor.floatValue*(1f-f)+(card.right-LandscapeCardButtonInset.value)*f
                 val y=topAnchor.floatValue*(1f-f)+(card.top+LandscapeCardButtonInset.value)*f
                 val hiddenAccount=!right && owner!="account"
+                val stageAccountHidden = !right && stagePlayback
                 val nebbiaHidden = navigation.nebbiaChromeHidden && navigation.lyricsRequested &&
                     f <= 0.01f && owner == null && requested == null && !navigation.searchOpen
                 val nebbiaAlpha by animateFloatAsState(
@@ -165,10 +179,10 @@ internal fun AppCornerWindows(bridge: FoliaBridge,playerInFront: Boolean,player:
                     animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
                     label = "cornerNebbiaAlpha",
                 )
-                val inputHidden=(hiddenAccount && f>.01f) || nebbiaHidden
+                val inputHidden=((hiddenAccount && f>.01f) || nebbiaHidden) || stageAccountHidden
                 Box(Modifier.fillMaxSize()
                     .then(if(playerInFront || inputHidden) Modifier.clearAndSetSemantics {} else Modifier)
-                    .zIndex(if(owner==name) 2f else if(right && f>0f) .5f else 0f)) {
+                    .zIndex(if(owner==name) 2f else if(right && (f>0f || stagePlayback)) .5f else 0f)) {
                     CornerBubble(
                         modifier=Modifier.absoluteOffset {
                             val x=if(right) end-panelWidth else leftAnchor.floatValue
@@ -177,7 +191,7 @@ internal fun AppCornerWindows(bridge: FoliaBridge,playerInFront: Boolean,player:
                             .heightIn(max=(viewport.height-viewport.bottom-(if(right) y else topAnchor.floatValue)-10f).coerceAtLeast(50f).dp)
                             .graphicsLayer {
                                 val baseAlpha = if(hiddenAccount) 1f-f else 1f
-                                alpha = baseAlpha * nebbiaAlpha
+                                alpha = if(stageAccountHidden) 0f else baseAlpha * nebbiaAlpha
                                 if(hiddenAccount) { scaleX=1f-.12f*f; scaleY=scaleX }
                             },
                         motion=if(right) settingsMotion else accountMotion,frame=frame,
@@ -215,6 +229,24 @@ internal fun AppCornerWindows(bridge: FoliaBridge,playerInFront: Boolean,player:
                 awaitPointerEventScope { while(true) awaitPointerEvent().changes.forEach { it.consume() } }
             })
             player()
+        }
+        // Full-stage lyrics keep the settings gear at the top-right corner and pair it
+        // with a back key at the top-left; both sit above the stage but below an open sheet.
+        if (stagePlayback && owner == null && requested == null && !navigation.searchOpen) {
+            val backInk = sceneInk(dark)
+            Box(Modifier.absoluteOffset {
+                    IntOffset((viewport.left + 10f).dp.roundToPx(), (viewport.top + 4f).dp.roundToPx())
+                }.zIndex(.6f).size(CORNER_BUTTON_DIAMETER.dp)
+                .clip(CircleShape)
+                .frostedBackdrop(frost, dark)
+                .springPress()
+                .clickable(role = Role.Button, onClickLabel = "返回") { navigation.back() },
+                contentAlignment = Alignment.Center) {
+                Canvas(Modifier.size(21.dp)) {
+                    val s = size.width / 24f
+                    scale(s, s, Offset.Zero) { drawSceneGlyph(SceneGlyph.Back, backInk) }
+                }
+            }
         }
         // One unified search bubble: rests as the top-centre pill on home (both orientations)
         // and morphs open from that same anchor. Hidden while a sheet, album or player covers home.
