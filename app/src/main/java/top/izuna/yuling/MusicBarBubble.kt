@@ -61,14 +61,14 @@ internal val MusicBarPanelSide = 10.dp
 
 /** Observe the clipped player panel, including touches consumed by its transport controls. */
 @Composable
-private fun Modifier.musicBarIdleTimeout(enabled: Boolean, interaction: Int, onTimeout: () -> Unit): Modifier {
+private fun Modifier.musicBarIdleTimeout(enabled: Boolean, interaction: Int, timeoutMs: Long, onTimeout: () -> Unit): Modifier {
     var touching by remember { mutableStateOf(false) }
     var releases by remember { mutableIntStateOf(0) }
     val timeout by rememberUpdatedState(onTimeout)
-    if (enabled) LaunchedEffect(touching, releases, interaction) {
+    if (enabled) LaunchedEffect(touching, releases, interaction, timeoutMs) {
         if (!touching) {
             val lastRelease = releases
-            delay(3_000)
+            delay(timeoutMs)
             if (!touching && releases == lastRelease) timeout()
         }
     }
@@ -226,7 +226,7 @@ internal fun MusicBarBubble(
     }
     val hideForLyricsMenu = viewport.landscape &&
         (lyricsStyle == "nebbia" || lyricsStyle == "candy" || lyricsStyle == "hanabi") && navigation?.lyricsMenuOpen == true
-    val hideForImmersive = !fused && navigation?.nebbiaChromeHidden == true &&
+    val hideForImmersive = !fused && !stagePage && navigation?.nebbiaChromeHidden == true &&
         navigation.lyricsRequested && !seekHeld && !queueOpen && !pressed
     val hideBar = hideForLyricsMenu || hideForImmersive
     val menuVisibility by animateFloatAsState(
@@ -304,8 +304,12 @@ internal fun MusicBarBubble(
                 onToggle = { interaction++; onToggle() },
                 onNext = { interaction++; action { bridge.next() } },
                 lyricsLabel = bridge.t("localMusic.lyrics"), previewText = previewText, hasIssue = issueText != null,
-                modifier = Modifier.musicBarIdleTimeout(expanded && !queueOpen && !reflowing && !lyricsHeld && !pressed && !seekHeld && !playback.loading && !app.lyricsSettingsOpen, interaction) { onExpanded(false) }
-                    .then(recover),
+                modifier = Modifier.musicBarIdleTimeout(
+                    expanded && !queueOpen && !reflowing && (!lyricsHeld || stagePage) &&
+                        !pressed && !seekHeld && !playback.loading && !app.lyricsSettingsOpen,
+                    interaction,
+                    if (stagePage) 2_000L else 3_000L,
+                ) { onExpanded(false) }.then(recover),
             )
         }
         if (active) key(playback.queueGeneration,playback.queueIndex,source?.owner) {

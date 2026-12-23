@@ -121,7 +121,7 @@ internal fun MonetLyrics(bridge: FoliaBridge, playback: PlaybackSnapshot, dark: 
     val autoHideEnabled = displaySettings.lyricsAutoHideEnabled
     val autoHideSeconds = displaySettings.lyricsAutoHideSeconds
     val playing = playback.state == TransportState.PLAYING && !playback.loading
-    val supportsImmersive = isNebbia || candyStage || !viewport.landscape
+    val supportsImmersive = isNebbia || candyStage || (!viewport.landscape && !stagePlayback)
     // Auto-hide chrome in Nebbia (all orientations) and portrait Monet; landscape Monet keeps its cover card.
     LaunchedEffect(
         supportsImmersive, autoHideEnabled, autoHideSeconds, controlsVisible, rendering, playing,
