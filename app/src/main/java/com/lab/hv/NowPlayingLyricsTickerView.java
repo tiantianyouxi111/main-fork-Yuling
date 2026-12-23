@@ -94,7 +94,7 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
    private static final float TRANSLATION_ALPHA = 0.7F;
    // Shared by karaoke rows waiting off-anchor and unrevealed glyphs in the target row.
    private static final float KARAOKE_STANDBY_ALPHA = 0.3F;
-   /** Monet rainbow: waiting (not yet reached) wording in a pale sky-white blue. */
+   /** Monet rainbow: waiting rows use the pale sky-white blue; dark mode active suffix turns white. */
    private static final int MONET_RAINBOW_WAITING_COLOR = 0xFF95CEFF;
    private static final int MONET_RAINBOW_FINISHED_COLOR = 0xFFFFFFFF;
    private static final long KARAOKE_TERMINAL_SCAN_MS = 360L;
@@ -890,6 +890,14 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
    /** Default lyric text colour: pure white while Monet rainbow is on, theme ink otherwise. */
    private int monetBaseTextColor() {
       return this.monetRainbowEnabled ? 0xFFFFFFFF : this.activeTextColor;
+   }
+
+   /**
+    * Unscanned part of the active line in per-character rainbow mode: white on the dark stage,
+    * sky-blue in light mode. Waiting rows after the active line stay sky-blue.
+    */
+   private int monetRainbowActiveWaitingColor() {
+      return this.darkMode ? 0xFFFFFFFF : MONET_RAINBOW_WAITING_COLOR;
    }
 
    /** Palette index of the first visible glyph of a row; -1 when rainbow colouring is off. */
@@ -5485,9 +5493,9 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
                   int pendingColor;
                   if (this.monetRainbowEnabled && this.monetRainbowPerChar) {
                      // Per-character: characters turn to their own hue as the scan reaches them
-                     // from the front; unscanned text stays in the waiting sky-blue.
+                     // from the front; unscanned text stays white in dark mode, sky-blue in light.
                      activeColor = MONET_RAINBOW_FINISHED_COLOR;
-                     pendingColor = MONET_RAINBOW_WAITING_COLOR;
+                     pendingColor = this.monetRainbowActiveWaitingColor();
                   } else {
                      activeColor = this.withColorAlpha(baseText, 1.0F);
                      pendingColor = this.withColorAlpha(baseText, KARAOKE_STANDBY_ALPHA);
@@ -5503,7 +5511,7 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
                   float pendingTranslationAlpha;
                   if (this.monetRainbowEnabled && this.monetRainbowPerChar) {
                      activeColor = this.withColorAlpha(MONET_RAINBOW_FINISHED_COLOR, translationAlpha);
-                     pendingColor = this.withColorAlpha(MONET_RAINBOW_WAITING_COLOR, translationAlpha);
+                     pendingColor = this.withColorAlpha(this.monetRainbowActiveWaitingColor(), translationAlpha);
                      pendingTranslationAlpha = translationAlpha;
                   } else {
                      pendingTranslationAlpha = KARAOKE_STANDBY_ALPHA * translationAlpha;
