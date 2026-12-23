@@ -137,7 +137,7 @@ internal fun CustomSourcesPage(bridge: FoliaBridge, bottomInset: Dp) {
         ) {
             WindowText("自定义音源", ink, 22, FontWeight.SemiBold, lineHeight = 28)
             WindowText(
-                "播放时优先用已启用的自定义音源解析；可在左上角「账户」里切换回本地音乐或在线平台。",
+                "播放时优先用已启用的自定义音源解析；可在「设置 → 高级」里管理自定义音源，在左上角「账户」切换本地音乐或在线平台。",
                 ink.copy(alpha = 0.55f),
                 12,
                 lineHeight = 18,

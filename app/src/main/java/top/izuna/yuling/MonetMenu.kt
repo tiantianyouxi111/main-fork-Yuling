@@ -126,6 +126,15 @@ internal class MonetPreferences(context: Context) {
     val style: String get() = LyricsStyleStore.ensureLoaded(appContext)
     var nebbia by mutableStateOf(readNebbia())
         private set
+    var rainbowPerChar by mutableStateOf(store.getBoolean("rainbowPerChar", true))
+        private set
+
+    fun updateRainbowPerChar(next: Boolean) {
+        if (rainbowPerChar == next) return
+        rainbowPerChar = next
+        store.edit().putBoolean("rainbowPerChar", next).apply()
+    }
+
     var value by mutableStateOf(defaults.copy(
         fontScale = store.getFloat("fontScale", defaults.fontScale),
         keywordColoring = store.getBoolean("keywords", true),
@@ -568,6 +577,18 @@ internal fun LyricsSettingsContent(
                             LyricsSegmentedRow("歌词颜色", "原版颜色", "彩虹", options.rainbowLyrics) {
                                 settings.update(options.copy(rainbowLyrics = it))
                             }
+                            AnimatedVisibility(
+                                visible = options.rainbowLyrics,
+                                enter = expandVertically(tween(120, easing = FastOutSlowInEasing)) + fadeIn(tween(100)),
+                                exit = shrinkVertically(tween(100, easing = FastOutSlowInEasing)) + fadeOut(tween(80)),
+                            ) {
+                                Column {
+                                    LyricsDivider()
+                                    LyricsSegmentedRow("彩虹样式", "行行同色", "逐字彩虹", settings.rainbowPerChar) {
+                                        settings.updateRainbowPerChar(it)
+                                    }
+                                }
+                            }
                             LyricsDivider()
                             LyricsSlider("歌词字号", "${(options.fontScale * 100).roundToInt()}%",
                                 options.fontScale, .7f..1.5f) {
@@ -636,7 +657,7 @@ internal fun LyricsSettingsContent(
                         }
                         LyricsFooterActions(
                             resetEnabled = !importing,
-                            onReset = { settings.update(settings.defaults) },
+                            onReset = { settings.update(settings.defaults); settings.updateRainbowPerChar(true) },
                             onDone = onClose,
                         )
                     }

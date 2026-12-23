@@ -52,19 +52,19 @@ import kotlin.math.roundToInt
 
 /** Settings typography and spacing are independent of the spatial scene's small atlas labels. */
 @Composable
-internal fun SettingsContents(bridge: FoliaBridge, dark: Boolean, interactive: Boolean, onOpenSearch: () -> Unit = {}) {
-    SettingsBody(bridge,dark,interactive,onOpenSearch)
+internal fun SettingsContents(bridge: FoliaBridge, dark: Boolean, interactive: Boolean, onOpenSearch: () -> Unit = {}, onDismiss: () -> Unit = {}) {
+    SettingsBody(bridge,dark,interactive,onOpenSearch,onDismiss)
 }
 
 @Composable
-private fun SettingsBody(bridge: FoliaBridge,dark: Boolean,interactive: Boolean,onOpenSearch: () -> Unit) {
+private fun SettingsBody(bridge: FoliaBridge,dark: Boolean,interactive: Boolean,onOpenSearch: () -> Unit, onDismiss: () -> Unit) {
     val activity = LocalContext.current as? android.app.Activity
     val app=FoliaApp.from(LocalContext.current)
     val engine=app.audioEffects
     val settings=engine.settings
     val prefs=settings.value
     var section by remember {mutableStateOf("sound")}
-    val sections=remember {listOf("sound" to "声音","playback" to "播放","appearance" to "外观","stats" to "统计","about" to "关于")}
+    val sections=remember {listOf("sound" to "声音","playback" to "播放","appearance" to "外观","stats" to "统计","advanced" to "高级","about" to "关于")}
     var menu by remember {mutableStateOf<String?>(null)}
     LaunchedEffect(interactive) {if(!interactive) menu=null}
     BackHandler(menu!=null){menu=null}
@@ -273,6 +273,25 @@ private fun SettingsBody(bridge: FoliaBridge,dark: Boolean,interactive: Boolean,
                     }
                 }
                 "stats" -> StatsSettingsSection(dark = dark, interactive = interactive)
+                "advanced" -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    WindowGroup("自定义音源", dark) {
+                        SettingsActionRow(
+                            title = "管理自定义音源",
+                            detail = "导入音源脚本、启用或删除，以及是否仅使用自定义音源",
+                            action = "打开",
+                            dark = dark,
+                        ) { app.sourceSheetOpen = true }
+                        SettingsActionRow(
+                            title = if (app.homeTab == "custom") "自定义音源主页" else "进入自定义音源主页",
+                            detail = if (app.homeTab == "custom") "当前主页来源已是自定义音源" else "浏览已启用自定义音源提供的曲库",
+                            action = if (app.homeTab == "custom") "当前" else "进入",
+                            dark = dark,
+                        ) {
+                            app.selectHomeTab("custom")
+                            onDismiss()
+                        }
+                    }
+                }
                 else -> AboutSettingsSection(
                     dark = dark,
                     interactive = interactive,
@@ -304,6 +323,23 @@ private fun SettingsToggle(title: String,detail: String?,checked: Boolean,dark: 
             if(detail!=null) WindowText(detail,ink.copy(alpha=.55f),12,lineHeight=18)
         }
         GlassSwitch(checked=checked,onCheckedChange=change,modifier=Modifier.semantics {contentDescription=title})
+    }
+}
+
+@Composable
+private fun SettingsActionRow(title: String, detail: String?, action: String, dark: Boolean, onClick: () -> Unit) {
+    val ink=sceneInk(dark)
+    val accent=MaterialTheme.colorScheme.primary
+    val interaction=remember {MutableInteractionSource()}
+    Row(Modifier.fillMaxWidth().heightIn(min=64.dp)
+        .semantics(mergeDescendants=true) {contentDescription="$title，$action"}
+        .springPress().clickable(interactionSource=interaction,indication=null,role=Role.Button,onClick=onClick),
+        verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.weight(1f).padding(vertical=10.dp),verticalArrangement=Arrangement.spacedBy(3.dp)) {
+            WindowText(title,ink,15,FontWeight.Medium,lineHeight=22)
+            if(detail!=null) WindowText(detail,ink.copy(alpha=.55f),12,lineHeight=18)
+        }
+        WindowText(action,accent,13,FontWeight.SemiBold,lineHeight=19)
     }
 }
 

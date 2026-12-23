@@ -206,7 +206,7 @@ internal fun AppCornerWindows(bridge: FoliaBridge,playerInFront: Boolean,player:
                             requested=null
                             navigation.closeSearch()
                             navigation.openSearch(navigation.homeSearchSession ?: fallbackSearchSession)
-                        })
+                        },onDismiss={requested=null})
                         else AccountContents(bridge,session,dark,avatar,requested==owner,onDismiss={requested=null})
                     }
                 }

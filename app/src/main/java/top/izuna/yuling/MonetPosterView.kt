@@ -94,6 +94,7 @@ internal class MonetPosterView(context: Context, bridge: FoliaBridge) : FrameLay
     private var ticker: NowPlayingLyricsTickerView? = null
     private var tickerShown = false
     private var rainbowEnabled = false
+    private var rainbowPerChar = true
     private var rainbowBase = 0
     private var bounds: List<Float>? = null
     private var owner: ArtworkOwner? = null
@@ -232,7 +233,7 @@ internal class MonetPosterView(context: Context, bridge: FoliaBridge) : FrameLay
                 }
             }
         }
-        view.setMonetRainbow(rainbowEnabled, MonetRainbow.palette, rainbowBase)
+        view.setMonetRainbow(rainbowEnabled, MonetRainbow.palette, rainbowBase, rainbowPerChar)
         view.setMonetLines(lines)
     }
 
@@ -262,7 +263,7 @@ internal class MonetPosterView(context: Context, bridge: FoliaBridge) : FrameLay
         view.setMonetTextSize(rect[4], rect[5], viewport.landscape)
     }
 
-    fun update(song: ArtworkOwner?, snapshot: PlaybackSnapshot, night: Boolean, style: String, options: MonetOptions, nebbia: NebbiaOptions, visible: Boolean, viewport: LyricsViewport) {
+    fun update(song: ArtworkOwner?, snapshot: PlaybackSnapshot, night: Boolean, style: String, options: MonetOptions, nebbia: NebbiaOptions, visible: Boolean, viewport: LyricsViewport, perCharRainbow: Boolean = true) {
         this.viewport = viewport
         val changed = owner != song
         val styleChanged = this.style != style
@@ -288,9 +289,10 @@ internal class MonetPosterView(context: Context, bridge: FoliaBridge) : FrameLay
             ticker?.applyDarkMode(night)
         }
         val nextRainbow = style == "monet" && options.rainbowLyrics
-        if (rainbowEnabled != nextRainbow) {
+        if (rainbowEnabled != nextRainbow || rainbowPerChar != perCharRainbow) {
             rainbowEnabled = nextRainbow
-            ticker?.setMonetRainbow(rainbowEnabled, MonetRainbow.palette, rainbowBase)
+            rainbowPerChar = perCharRainbow
+            ticker?.setMonetRainbow(rainbowEnabled, MonetRainbow.palette, rainbowBase, rainbowPerChar)
         }
         val nextPlaying = snapshot.state == TransportState.PLAYING && !snapshot.loading
         // The lyric clock keeps interpolating while the output only buffers, so a starved stream
