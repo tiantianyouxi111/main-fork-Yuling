@@ -47,7 +47,7 @@ private val nebbiaStrokesInstalled = AtomicBoolean(false)
 @Composable
 internal fun MonetLyrics(bridge: FoliaBridge, playback: PlaybackSnapshot, dark: Boolean,
     selected: Boolean, radio: Boolean = false, active: Boolean = true,
-    controlsVisible: Boolean = true, onStatus: (Int) -> Unit = {}) {
+    controlsVisible: Boolean = true, onStatus: (Int) -> Unit = {}, stagePlayer: Boolean = false) {
     val identity = playback.artSource()?.owner
     val radioOwner by produceState<ArtworkOwner?>(null, bridge, radio, identity, playback.queueGeneration) {
         value = null
@@ -114,6 +114,8 @@ internal fun MonetLyrics(bridge: FoliaBridge, playback: PlaybackSnapshot, dark: 
         (backgroundKind == "image" || backgroundKind == "video")
     val showCustomBackground = hasCustomBackground && (backgroundKind == "image" || selected)
     val navigation = LocalCornerNavigation.current
+    // Full-stage playback keeps its own corner chrome; the floating lyrics-menu dock is not used there.
+    val stagePlayback = stagePlayer && (settings.style == "cadenza" || settings.style == "diorama")
     val displaySettings = remember(context) { FoliaApp.from(context).displaySettings }
     val tapToHideEnabled = displaySettings.lyricsTapToHideEnabled
     val autoHideEnabled = displaySettings.lyricsAutoHideEnabled
@@ -259,7 +261,7 @@ internal fun MonetLyrics(bridge: FoliaBridge, playback: PlaybackSnapshot, dark: 
                 }
             }
         }
-        if (controlsVisible && chromeAlpha > 0.01f) {
+        if (controlsVisible && chromeAlpha > 0.01f && !stagePlayback) {
             Box(Modifier.fillMaxSize().graphicsLayer { alpha = chromeAlpha }) {
                 MonetMenu(settings, effectiveDark, frost)
             }

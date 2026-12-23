@@ -75,7 +75,7 @@ internal fun PlayerLyricsPage(
         BackHandler(open && navigation?.modalOpen != true) { navigation?.back() }
         MonetLyrics(bridge, playback, LocalFoliaDark.current, selected = true,
             active = foreground && (open || !prepared), controlsVisible = open,
-            onStatus = { if (it == 1 || it == 2 || it == 3 || it == 5) prepared = true })
+            onStatus = { if (it == 1 || it == 2 || it == 3 || it == 5) prepared = true }, stagePlayer = true)
         // A real draw behind an opaque cover lets TextureView create its surface during
         // preloading. Alpha zero can skip that draw and postpone initialization until opening.
         if (!open) Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).pointerInput(Unit) {

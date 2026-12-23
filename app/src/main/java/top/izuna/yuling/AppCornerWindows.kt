@@ -9,6 +9,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
@@ -22,7 +23,6 @@ import androidx.compose.ui.graphics.drawscope.*
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.IntOffset
@@ -253,24 +253,26 @@ internal fun AppCornerWindows(bridge: FoliaBridge,playback: PlaybackSnapshot,onT
                     scale(s, s, Offset.Zero) { drawSceneGlyph(SceneGlyph.Back, backInk) }
                 }
             }
+            // Reproduce the main player's circular play/pause key at the stage corner.
             val playLabel = if (stagePlaying) "暂停" else "播放"
+            val transportSize = 48f
             Box(Modifier.absoluteOffset {
                     IntOffset(
-                        (viewport.width - viewport.right - MusicBarDockSide.value - CORNER_BUTTON_DIAMETER).dp.roundToPx(),
-                        (viewport.height - viewport.bottom - stageFooterBottom - CORNER_BUTTON_DIAMETER).dp.roundToPx(),
+                        (viewport.width - viewport.right - MusicBarDockSide.value - transportSize).dp.roundToPx(),
+                        (viewport.height - viewport.bottom - stageFooterBottom - transportSize).dp.roundToPx(),
                     )
-                }.zIndex(.6f).size(CORNER_BUTTON_DIAMETER.dp)
+                }.zIndex(.6f).size(transportSize.dp)
                 .clip(CircleShape)
                 .frostedBackdrop(frost, dark)
-                .springPress()
-                .clickable(enabled = stageHasTrack, role = Role.Button, onClickLabel = playLabel) { onTogglePlay() },
-                contentAlignment = Alignment.Center) {
-                Image(
-                    painterResource(if (stagePlaying) R.drawable.salam_transport_play else R.drawable.salam_transport_pause),
-                    contentDescription = playLabel,
-                    modifier = Modifier.size(22.dp),
-                    colorFilter = ColorFilter.tint(backInk),
-                    alpha = if (stageHasTrack) 1f else .35f,
+                .background(MaterialTheme.colorScheme.primary.copy(alpha = .10f), CircleShape)) {
+                PlayerTransport(
+                    resource = if (stagePlaying) R.drawable.salam_transport_play else R.drawable.salam_transport_pause,
+                    label = playLabel,
+                    enabled = stageHasTrack,
+                    onClick = onTogglePlay,
+                    modifier = Modifier.fillMaxSize(),
+                    compactWeight = 1f,
+                    available = stageHasTrack,
                 )
             }
         }
