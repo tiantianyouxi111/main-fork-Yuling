@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use folia_core::{AnimationIntensity, Line};
 use iced_core::{Point, Rectangle, Size, Vector};
-use iced_widget::canvas::{Frame, Image, Path, Stroke, Text};
+use iced_widget::canvas::{Fill, Frame, Image, Path, Stroke, Text};
 
 use crate::styles::glow::scale_around;
 use crate::styles::monet::{Raster, rainbow, raster_line, raster_rainbow_line};
@@ -156,6 +156,15 @@ pub fn draw(scene: &Scene<'_>, cache: &mut Cache, frame: &mut Frame, size: Size)
     let Some(index) = folia_lyrics::active_line(&scene.lyrics.lines, scene.time) else {
         return;
     };
+    if scene.transparent {
+        // A custom photo/video sits underneath: tint it lightly instead of covering it with
+        // the opaque theme ground, keeping the scattered glyphs readable over busy footage.
+        let bg = scene.theme.background;
+        let luma = 0.2126 * f32::from(bg.r) + 0.7152 * f32::from(bg.g) + 0.0722 * f32::from(bg.b);
+        let dark = luma < 128.0;
+        let scrim = if dark { folia_core::Rgb::hex(0x04050c) } else { bg };
+        frame.fill_rectangle(Point::ORIGIN, size, Fill::from(color(scrim, if dark { 0.30 } else { 0.18 })));
+    }
     let line = &scene.lyrics.lines[index];
     let rainbow_offset = if rainbow::enabled(scene) {
         let visible_before: usize = scene.lyrics.lines[..index]

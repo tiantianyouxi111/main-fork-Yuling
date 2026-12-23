@@ -15,7 +15,7 @@ use std::f32::consts::{PI, TAU};
 
 use folia_core::{Line, Rgb};
 use iced_core::{Point, Rectangle, Size, Vector};
-use iced_widget::canvas::{Fill, Frame, Path, Text};
+use iced_widget::canvas::{Fill, Frame, Path, Stroke, Text};
 use iced_widget::text::Alignment;
 
 use crate::styles::monet::{Raster, rainbow, raster_line, raster_rainbow_line, shape};
@@ -584,7 +584,7 @@ fn cloud_specs(index: usize, base: u64) -> Vec<CloudSpec> {
         spec(CloudShape::Cylinder, -0.64, 0.24, 7.8, 0.36, 2.35, 0, 0.55),
         spec(CloudShape::Box, -0.43, 0.49, 7.4, 0.33, 1.75, 0, -0.6),
         spec(CloudShape::Cylinder, -0.25, 0.42, 8.8, 0.29, 2.65, 0, 0.42),
-        spec(CloudShape::Cylinder, 0.04, 0.69, 8.2, 0.32, 2.55, 0, -0.48),
+        spec(CloudShape::Cylinder, 0.15, 0.67, 8.2, 0.32, 2.55, 0, -0.48),
         spec(CloudShape::Box, 0.48, 0.53, 7.0, 0.41, 1.95, 0, 0.45),
         spec(CloudShape::Sphere, -0.08, 0.45, 9.1, 0.22, 1.0, 1, 0.28),
         // Mid-height side formations.
@@ -835,10 +835,22 @@ pub fn draw(scene: &Scene<'_>, cache: &mut Cache, frame: &mut Frame, size: Size)
     let time = scene.time as f32;
     let energy = (scene.audio.power / 255.0).clamp(0.0, 1.0);
     let bass = (scene.audio.bass / 255.0).clamp(0.0, 1.0);
-    let _ = bass;
+    let stage_dark = luminance(face) < 128.0;
 
-    frame.fill_rectangle(Point::ORIGIN, size, Fill::from(color(face, 1.0)));
+    if !scene.transparent {
+        frame.fill_rectangle(Point::ORIGIN, size, Fill::from(color(face, 1.0)));
+    } else {
+        // Custom photo/video backdrop: keep it visible but lay down a light stage scrim so
+        // the point-cloud mirrors and karaoke lyric stay readable over busy footage.
+        let scrim = if stage_dark { Rgb::hex(0x04050c) } else { face };
+        let alpha = if stage_dark { 0.42 } else { 0.22 };
+        frame.fill_rectangle(Point::ORIGIN, size, Fill::from(color(scrim, alpha)));
+    }
     let min_side = size.width.min(size.height);
+
+    // KTV / bar / concert stage rig: sweeping spotlight cones, laser fans, neon side tubes,
+    // a slow mirror ball and drifting coloured bokeh — all behind the point-cloud cages.
+    draw_stage(frame, size, time, energy, bass, stage_dark);
 
     let lines = &scene.lyrics.lines;
     if lines.is_empty() {
@@ -966,8 +978,10 @@ pub fn draw(scene: &Scene<'_>, cache: &mut Cache, frame: &mut Frame, size: Size)
     // Each colour is a single Path; the lattice points are pre-built once per song seed.
     {
         let clouds = cache.cloud(0, seed);
-        draw_cloud_layer(frame, &camera, clouds, 0, time, energy, edge, 0.88);
-        draw_cloud_layer(frame, &camera, clouds, 1, time, energy, glowc, 0.94);
+        let cool = if stage_dark { Rgb::hex(0xdcf7ff).mix(edge, 0.18) } else { edge };
+        let warm = if stage_dark { glowc.mix(Rgb::hex(0xff4fa3), 0.28) } else { glowc };
+        draw_cloud_layer(frame, &camera, clouds, 0, time, energy, cool, 0.90);
+        draw_cloud_layer(frame, &camera, clouds, 1, time, energy, warm, 0.96);
     }
     for view in &views {
         let rainbow_offset = line_rainbow_offsets.get(view.index).copied();
@@ -1041,6 +1055,286 @@ pub fn draw(scene: &Scene<'_>, cache: &mut Cache, frame: &mut Frame, size: Size)
     }
 }
 
+
+
+fn luminance(rgb: Rgb) -> f32 {
+    0.2126 * f32::from(rgb.r) + 0.7152 * f32::from(rgb.g) + 0.0722 * f32::from(rgb.b)
+}
+
+fn push_quad(builder: &mut iced_widget::canvas::path::Builder, a: Point, b: Point, c: Point, d: Point) {
+    builder.move_to(a);
+    builder.line_to(b);
+    builder.line_to(c);
+    builder.line_to(d);
+    builder.close();
+}
+
+fn push_ellipse(builder: &mut iced_widget::canvas::path::Builder, center: Point, rx: f32, ry: f32) {
+    const SEGMENTS: usize = 28;
+    for i in 0..SEGMENTS {
+        let angle = i as f32 / SEGMENTS as f32 * TAU;
+        let x = center.x + angle.cos() * rx;
+        let y = center.y + angle.sin() * ry;
+        if i == 0 {
+            builder.move_to(Point::new(x, y));
+        } else {
+            builder.line_to(Point::new(x, y));
+        }
+    }
+    builder.close();
+}
+
+fn push_thin_line(builder: &mut iced_widget::canvas::path::Builder, from: Point, to: Point, half_width: f32) {
+    let dx = to.x - from.x;
+    let dy = to.y - from.y;
+    let length = (dx * dx + dy * dy).sqrt().max(0.001);
+    let px = -dy / length * half_width;
+    let py = dx / length * half_width;
+    push_quad(
+        builder,
+        Point::new(from.x - px, from.y - py),
+        Point::new(from.x + px, from.y + py),
+        Point::new(to.x + px, to.y + py),
+        Point::new(to.x - px, to.y - py),
+    );
+}
+
+fn beam_path(size: Size, time: f32, energy: f32, bass: f32, parity: usize, width_scale: f32) -> Path {
+    Path::new(|builder| {
+        let anchors = [0.07f32, 0.29, 0.50, 0.71, 0.93];
+        let w = size.width;
+        let h = size.height;
+        let min_side = w.min(h);
+        for (i, &anchor) in anchors.iter().enumerate() {
+            if i % 2 != parity {
+                continue;
+            }
+            let phase = i as f32 * 1.63 + parity as f32 * 0.9;
+            let sway = (time * (0.30 + i as f32 * 0.055) + phase).sin() * 0.36
+                + (i as f32 - 2.0) * -0.065;
+            let inv = 1.0 / (sway * sway + 1.0).sqrt();
+            let (ux, uy) = (sway * inv, inv);
+            let (px, py) = (-uy, ux);
+            let origin = Point::new(w * anchor, -h * 0.07);
+            let length = h * 1.42;
+            let far = Point::new(origin.x + ux * length, origin.y + uy * length);
+            let pulse = 0.88 + 0.18 * ((time * 0.85 + phase).sin() * 0.5 + 0.5);
+            let near_half = min_side * 0.0035;
+            let far_half = min_side * (0.082 + energy * 0.035 + bass * 0.022) * pulse * width_scale;
+            push_quad(
+                builder,
+                Point::new(origin.x - px * near_half, origin.y - py * near_half),
+                Point::new(origin.x + px * near_half, origin.y + py * near_half),
+                Point::new(far.x + px * far_half, far.y + py * far_half),
+                Point::new(far.x - px * far_half, far.y - py * far_half),
+            );
+        }
+    })
+}
+
+fn draw_stage(frame: &mut Frame, size: Size, time: f32, energy: f32, bass: f32, dark: bool) {
+    let w = size.width;
+    let h = size.height;
+    let min_side = w.min(h);
+    let gain = if dark { 1.0 } else { 0.38 };
+    let cyan = Rgb::hex(0x35e6ff);
+    let pink = Rgb::hex(0xff3da8);
+    let amber = Rgb::hex(0xffb84d);
+    let violet = Rgb::hex(0x9b6cff);
+
+    // Wide colour washes at the corners/sides give the room a lit-club haze.
+    let wash = Path::new(|builder| {
+        push_ellipse(builder, Point::new(w * 0.06, h * 0.82), w * 0.40, h * 0.32);
+        push_ellipse(builder, Point::new(w * 0.94, h * 0.82), w * 0.40, h * 0.32);
+        push_ellipse(builder, Point::new(w * 0.50, h * 0.08), w * 0.34, h * 0.22);
+    });
+    frame.fill(&wash, color(cyan.mix(pink, 0.55), (0.018 + energy * 0.010) * gain));
+
+    // Stage-floor glow and reflected pools under the mirror cages.
+    let floor_glow = Path::new(|builder| {
+        push_ellipse(builder, Point::new(w * 0.5, h * 0.91), w * 0.40, h * 0.075);
+        push_ellipse(builder, Point::new(w * 0.26, h * 0.83), w * 0.17, h * 0.045);
+        push_ellipse(builder, Point::new(w * 0.74, h * 0.83), w * 0.17, h * 0.045);
+    });
+    frame.fill(&floor_glow, color(violet.mix(cyan, 0.42), (0.040 + energy * 0.018) * gain));
+
+    // Sweeping overhead spot cones, alternating cyan and hot pink. Two nested widths give a
+    // hot core with a softer outer falloff without any full-frame blur pass.
+    for parity in 0..2usize {
+        let tint = if parity == 0 { cyan } else { pink };
+        let wide = beam_path(size, time, energy, bass, parity, 1.0);
+        let core = beam_path(size, time, energy, bass, parity, 0.38);
+        frame.fill(&wide, color(tint, (0.030 + energy * 0.014) * gain));
+        frame.fill(&core, color(tint, (0.038 + energy * 0.018) * gain));
+    }
+
+    // A soft amber centre wash adds the warm tungsten feel of a KTV private room.
+    let amber_beam = Path::new(|builder| {
+        let sway = (time * 0.24).sin() * 0.16;
+        let origin = Point::new(w * 0.5, -h * 0.05);
+        let far = Point::new(w * (0.5 + sway), h * 1.18);
+        let near_half = min_side * 0.003;
+        let far_half = min_side * (0.10 + energy * 0.03);
+        push_quad(
+            builder,
+            Point::new(origin.x - near_half, origin.y),
+            Point::new(origin.x + near_half, origin.y),
+            Point::new(far.x + far_half, far.y),
+            Point::new(far.x - far_half, far.y),
+        );
+    });
+    frame.fill(&amber_beam, color(amber, (0.014 + energy * 0.007) * gain));
+
+    // Thin laser fan from the upper corners; sweeps faster as the track gets louder.
+    let laser_speed = 0.20 + energy * 0.16;
+    let lasers_cyan = Path::new(|builder| {
+        for i in 0..3usize {
+            let phase = i as f32 * 2.15;
+            let from = Point::new(if i % 2 == 0 { 0.0 } else { w }, h * (0.06 + i as f32 * 0.035));
+            let to = Point::new(
+                w * (0.5 + 0.41 * (time * laser_speed + phase).sin()),
+                h * (0.56 + 0.20 * (time * (laser_speed * 1.31) + phase * 1.4).cos()),
+            );
+            push_thin_line(builder, from, to, (min_side * 0.0013).max(0.7));
+        }
+    });
+    frame.fill(&lasers_cyan, color(cyan.mix(Rgb::hex(0xffffff), 0.35), (0.14 + energy * 0.08) * gain));
+
+    let lasers_pink = Path::new(|builder| {
+        for i in 0..2usize {
+            let phase = i as f32 * 2.7 + 0.8;
+            let from = Point::new(if i == 0 { w * 0.0 } else { w }, h * (0.16 + i as f32 * 0.05));
+            let to = Point::new(
+                w * (0.5 + 0.38 * (time * laser_speed * 0.83 + phase).cos()),
+                h * (0.46 + 0.24 * (time * laser_speed + phase).sin()),
+            );
+            push_thin_line(builder, from, to, (min_side * 0.0012).max(0.65));
+        }
+    });
+    frame.fill(&lasers_pink, color(pink.mix(Rgb::hex(0xffffff), 0.25), (0.13 + energy * 0.075) * gain));
+
+    // Neon tube uprights framing the lyric stage.
+    let tube_y0 = h * 0.16;
+    let tube_y1 = h * 0.83;
+    for (x, tint) in [(w * 0.044, pink), (w * 0.956, cyan)] {
+        let glow_line = Path::new(|builder| {
+            builder.move_to(Point::new(x, tube_y0));
+            builder.line_to(Point::new(x, tube_y1));
+        });
+        frame.stroke(
+            &glow_line,
+            Stroke::default()
+                .with_width((min_side * 0.014).clamp(5.0, 14.0))
+                .with_color(color(tint, (0.032 + energy * 0.016) * gain)),
+        );
+        frame.stroke(
+            &glow_line,
+            Stroke::default()
+                .with_width((min_side * 0.0032).clamp(1.3, 2.8))
+                .with_color(color(tint.mix(Rgb::hex(0xffffff), 0.45), (0.25 + energy * 0.11) * gain)),
+        );
+    }
+
+    // Disco mirror ball hanging above the lyric.
+    draw_mirror_ball(frame, size, time, energy, dark, gain);
+    draw_stage_bokeh(frame, size, time, energy, gain);
+
+    // Bright horizon strip at the back of the dance floor.
+    let horizon = Path::new(|builder| {
+        builder.move_to(Point::new(w * 0.12, h * 0.862));
+        builder.line_to(Point::new(w * 0.88, h * 0.862));
+    });
+    frame.stroke(
+        &horizon,
+        Stroke::default()
+            .with_width((min_side * 0.0034).clamp(1.1, 2.6))
+            .with_color(color(cyan.mix(Rgb::hex(0xffffff), 0.42), (0.16 + energy * 0.08) * gain)),
+    );
+}
+
+fn draw_mirror_ball(frame: &mut Frame, size: Size, time: f32, energy: f32, dark: bool, gain: f32) {
+    let w = size.width;
+    let min_side = w.min(size.height);
+    let center = Point::new(w * 0.5, size.height * 0.092);
+    let radius = (min_side * 0.041).clamp(14.0, 38.0);
+    let cyan = Rgb::hex(0x35e6ff);
+    let white = Rgb::hex(0xeaf9ff);
+
+    // Suspension wire.
+    let wire = Path::new(|builder| push_thin_line(builder, Point::new(center.x, 0.0), Point::new(center.x, center.y - radius), 0.9));
+    frame.fill(&wire, color(Rgb::hex(0xcfdce8), if dark { 0.34 } else { 0.26 }));
+
+    // Reflective halo and dark glass sphere.
+    frame.fill(&Path::circle(center, radius * 1.65), color(cyan, (0.038 + energy * 0.022) * gain));
+    frame.fill(&Path::circle(center, radius), color(Rgb::hex(0x090e1b), if dark { 0.92 } else { 0.62 }));
+
+    // Rotating mirror facets: a tiny perspective grid folded around the sphere.
+    let facets = Path::new(|builder| {
+        let rows = 6usize;
+        let cols = 12usize;
+        for row in 0..rows {
+            let lat = (row as f32 + 0.5) / rows as f32 * 2.0 - 1.0;
+            let y = lat * 0.82;
+            let ring = (1.0 - y * y).max(0.0).sqrt();
+            for col in 0..cols {
+                let angle = col as f32 / cols as f32 * TAU + time * 0.42 + row as f32 * 0.27;
+                let depth = angle.sin();
+                if depth < -0.35 {
+                    continue;
+                }
+                let x = angle.cos() * ring;
+                let px = center.x + x * radius;
+                let py = center.y + y * radius;
+                if (px - center.x).powi(2) + (py - center.y).powi(2) > radius * radius * 0.92 {
+                    continue;
+                }
+                let glint = (depth * 0.65 + 0.35) * (0.75 + 0.25 * ((row + col) % 3 == 0) as u8 as f32);
+                let half = radius * (0.042 + glint * 0.052);
+                builder.rectangle(Point::new(px - half, py - half), Size::new(half * 2.0, half * 2.0));
+            }
+        }
+    });
+    frame.fill(&facets, color(white.mix(cyan, 0.18 + energy * 0.08), if dark { 0.80 } else { 0.55 }));
+
+    // Two tiny star glints sell the mirrored surface.
+    let glint_a = Path::new(|builder| {
+        let p = Point::new(center.x - radius * 0.30, center.y - radius * 0.34);
+        for i in 0..4u64 {
+            let a = i as f32 * PI * 0.5 + 0.2;
+            push_thin_line(builder, Point::new(p.x + a.cos() * radius * 0.38, p.y + a.sin() * radius * 0.38), Point::new(p.x - a.cos() * radius * 0.38, p.y - a.sin() * radius * 0.38), 0.75);
+        }
+    });
+    frame.fill(&glint_a, color(Rgb::hex(0xffffff), (0.62 + energy * 0.18) * gain.max(0.6)));
+}
+
+fn draw_stage_bokeh(frame: &mut Frame, size: Size, time: f32, energy: f32, gain: f32) {
+    let w = size.width;
+    let h = size.height;
+    let min_side = w.min(h);
+    let palette = [
+        Rgb::hex(0x35e6ff),
+        Rgb::hex(0xff3da8),
+        Rgb::hex(0xffb84d),
+        Rgb::hex(0x9b6cff),
+    ];
+    for (color_index, tint) in palette.into_iter().enumerate() {
+        let path = Path::new(|builder| {
+            for i in 0..7u64 {
+                let seed = (color_index as u64) * 17 + i * 7 + 3;
+                let r1 = seeded_unit(seed);
+                let r2 = seeded_unit(seed + 1);
+                let r3 = seeded_unit(seed + 2);
+                let drift = (time * (0.08 + r3 * 0.11) + r1 * TAU).sin() * w * 0.035;
+                let bob = (time * (0.12 + r2 * 0.10) + r3 * TAU).cos() * h * 0.03;
+                let x = w * (0.06 + r1 * 0.88) + drift;
+                let y = h * (0.10 + r2 * 0.78) + bob;
+                let radius = (min_side * (0.004 + r3 * 0.011) * (1.0 + energy * 0.30)).clamp(2.0, 15.0);
+                builder.circle(Point::new(x, y), radius);
+            }
+        });
+        frame.fill(&path, color(tint, (0.032 + energy * 0.016) * gain));
+    }
+}
 
 fn push_dot(builder: &mut iced_widget::canvas::path::Builder, center: Point, radius: f32) {
     let r = radius.max(0.4);

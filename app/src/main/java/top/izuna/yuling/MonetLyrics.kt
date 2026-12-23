@@ -109,7 +109,8 @@ internal fun MonetLyrics(bridge: FoliaBridge, playback: PlaybackSnapshot, dark: 
         onDispose { lifecycle.removeObserver(observer) }
     }
     val rendering = active && started && !LocalPlayerCoversPage.current
-    val hasCustomBackground = settings.style == "monet" && backgroundUri.isNotEmpty() &&
+    val hasCustomBackground = settings.style in setOf("monet", "cadenza", "diorama") &&
+        backgroundUri.isNotEmpty() &&
         (backgroundKind == "image" || backgroundKind == "video")
     val showCustomBackground = hasCustomBackground && (backgroundKind == "image" || selected)
     val navigation = LocalCornerNavigation.current

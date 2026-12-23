@@ -98,6 +98,7 @@ async fn replay() -> Result<(), Box<dyn std::error::Error>> {
             stage: None,
             tuning: std::borrow::Cow::Borrowed(&tuning),
             backdrop: false,
+            transparent: false,
             title: "神文之诗".into(),
             artist: "Folia".into(),
             album: "Album".into(),

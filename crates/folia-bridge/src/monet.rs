@@ -458,6 +458,7 @@ impl Poster {
                 stage: None,
                 preview: false,
                 backdrop: false,
+                transparent: self.transparent && self.supports_alpha,
                 portrait: None,
                 tuning: std::borrow::Cow::Borrowed(&self.tuning),
             };
@@ -487,9 +488,15 @@ impl Poster {
                 self.renderer.draw_geometry(geometry);
             }
             // The Rust lyric canvas covers the full frame; skip the extra full-screen grain shader
-            // pass on low-end tablets and just clear to the theme background.
+            // pass on low-end tablets and just clear to the theme background. With a custom
+            // photo/video behind the canvas, clear to transparent so the background shows through.
+            let clear = if self.transparent && self.supports_alpha {
+                folia_visualizer::color(Rgb::hex(0x000000), 0.)
+            } else {
+                folia_visualizer::color(theme.background, 1.)
+            };
             self.renderer.present(
-                Some(folia_visualizer::color(theme.background, 1.)),
+                Some(clear),
                 self.config.format,
                 &output.texture.create_view(&Default::default()),
                 &viewport,
@@ -550,6 +557,7 @@ impl Poster {
             stage: None,
             preview: false,
             backdrop: false,
+            transparent: self.transparent && self.supports_alpha,
             portrait: self.custom.as_ref().map(|(_, h)| h.clone()).or_else(|| self.portrait.clone()),
             tuning: std::borrow::Cow::Borrowed(&self.tuning),
         });

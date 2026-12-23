@@ -659,6 +659,18 @@ internal fun LyricsSettingsContent(
                                 settings.update(options.copy(fontScale = (it * 20).roundToInt() / 20f))
                             }
                         }
+                        CustomBackgroundCard(
+                            settings = settings,
+                            error = backgroundError,
+                            onPickImage = {
+                                runCatching { imageBackgroundPicker.launch(arrayOf("image/*")) }
+                                    .onFailure { backgroundError = "无法打开图片选择器。" }
+                            },
+                            onPickVideo = {
+                                runCatching { videoBackgroundPicker.launch(arrayOf("video/*")) }
+                                    .onFailure { backgroundError = "无法打开视频选择器。" }
+                            },
+                        )
                         LyricsFooterActions(
                             resetEnabled = true,
                             onReset = { settings.update(options.copy(fontScale = 1.2f)) },
@@ -707,58 +719,18 @@ internal fun LyricsSettingsContent(
                                 }
                             }
                         }
-                        LyricsCardGroup("自定义背景") {
-                            Row(
-                                Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                LyricsPillButton(
-                                    label = if (settings.backgroundKind == "image" && settings.backgroundUri.isNotEmpty()) "更换背景图片" else "选择背景图片",
-                                    primary = false,
-                                    enabled = true,
-                                    modifier = Modifier.weight(1f),
-                                    onClick = {
-                                        runCatching { imageBackgroundPicker.launch(arrayOf("image/*")) }
-                                            .onFailure { backgroundError = "无法打开图片选择器。" }
-                                    },
-                                )
-                                LyricsPillButton(
-                                    label = if (settings.backgroundKind == "video" && settings.backgroundUri.isNotEmpty()) "更换背景视频" else "选择背景视频",
-                                    primary = false,
-                                    enabled = true,
-                                    modifier = Modifier.weight(1f),
-                                    onClick = {
-                                        runCatching { videoBackgroundPicker.launch(arrayOf("video/*")) }
-                                            .onFailure { backgroundError = "无法打开视频选择器。" }
-                                    },
-                                )
-                            }
-                            if (settings.backgroundUri.isNotEmpty()) {
-                                LyricsDivider()
-                                Row(
-                                    Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Text(
-                                        if (settings.backgroundKind == "video") "当前：视频背景" else "当前：图片背景",
-                                        fontSize = 12.sp,
-                                        color = LocalContentColor.current.copy(alpha = 0.62f),
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    LyricsPillButton(
-                                        label = "清除背景",
-                                        primary = false,
-                                        enabled = true,
-                                        onClick = { settings.clearBackground() },
-                                    )
-                                }
-                            }
-                            backgroundError?.let {
-                                Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.sp,
-                                    modifier = Modifier.padding(bottom = 6.dp))
-                            }
-                        }
+                        CustomBackgroundCard(
+                            settings = settings,
+                            error = backgroundError,
+                            onPickImage = {
+                                runCatching { imageBackgroundPicker.launch(arrayOf("image/*")) }
+                                    .onFailure { backgroundError = "无法打开图片选择器。" }
+                            },
+                            onPickVideo = {
+                                runCatching { videoBackgroundPicker.launch(arrayOf("video/*")) }
+                                    .onFailure { backgroundError = "无法打开视频选择器。" }
+                            },
+                        )
                         LyricsCardGroup("宽屏肖像") {
                             MonetSwitch("显示肖像拖动柄", options.showHanger) {
                                 settings.update(options.copy(showHanger = it))
@@ -1328,5 +1300,60 @@ private fun LyricsPillButton(
         contentAlignment = Alignment.Center,
     ) {
         Text(label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = if (enabled) fg else fg.copy(alpha = 0.45f))
+    }
+}
+
+@Composable
+private fun CustomBackgroundCard(
+    settings: MonetPreferences,
+    error: String?,
+    onPickImage: () -> Unit,
+    onPickVideo: () -> Unit,
+) {
+    LyricsCardGroup("自定义背景") {
+        Row(
+            Modifier.fillMaxWidth().padding(vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            LyricsPillButton(
+                label = if (settings.backgroundKind == "image" && settings.backgroundUri.isNotEmpty()) "更换背景图片" else "选择背景图片",
+                primary = false,
+                enabled = true,
+                modifier = Modifier.weight(1f),
+                onClick = onPickImage,
+            )
+            LyricsPillButton(
+                label = if (settings.backgroundKind == "video" && settings.backgroundUri.isNotEmpty()) "更换背景视频" else "选择背景视频",
+                primary = false,
+                enabled = true,
+                modifier = Modifier.weight(1f),
+                onClick = onPickVideo,
+            )
+        }
+        if (settings.backgroundUri.isNotEmpty()) {
+            LyricsDivider()
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    if (settings.backgroundKind == "video") "当前：视频背景" else "当前：图片背景",
+                    fontSize = 12.sp,
+                    color = LocalContentColor.current.copy(alpha = 0.62f),
+                    modifier = Modifier.weight(1f),
+                )
+                LyricsPillButton(
+                    label = "清除背景",
+                    primary = false,
+                    enabled = true,
+                    onClick = { settings.clearBackground() },
+                )
+            }
+        }
+        error?.let {
+            Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.sp,
+                modifier = Modifier.padding(bottom = 6.dp))
+        }
     }
 }

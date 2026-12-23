@@ -54,6 +54,9 @@ pub struct Scene<'a> {
     pub tuning: std::borrow::Cow<'a, Values>,
     /// Fills the theme background before the style. A shader behind the canvas turns this off.
     pub backdrop: bool,
+    /// The surface is alpha-composited over a user-supplied photo/video, so styles must leave
+    /// the backdrop see-through instead of painting the opaque theme ground.
+    pub transparent: bool,
     /// Song title, artist and album. Empty strings fall back to "Monet" inside that style.
     pub title: std::borrow::Cow<'a, str>,
     pub artist: std::borrow::Cow<'a, str>,

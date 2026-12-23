@@ -224,9 +224,9 @@ internal fun SpatialSearchBubble(
                         SearchGlyph(colors.onSurfaceVariant, Modifier.size(15.dp))
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            "搜索歌曲或歌单",
+                            "搜索歌曲",
                             color = colors.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall,
+                            style = MaterialTheme.typography.bodyMedium,
                             maxLines = 1,
                         )
                     }
