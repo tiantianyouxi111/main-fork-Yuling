@@ -535,10 +535,10 @@ final class LyricGlyphRun {
     }
 
     /**
-     * Draws a multi-letter run letter by letter with its own hue for each letter while the scan
-     * front crosses it; letters ahead of and behind the scan stay in the pending colour. The
-     * word's shaped glyphs and letter rises are kept, so splitting colour does not change the
-     * layout or the animation.
+     * Draws a multi-letter run letter by letter: letters the scan has passed keep their own hue,
+     * the letter at the scan front fades from the waiting colour to its hue, and letters ahead
+     * stay in the waiting colour. The word's shaped glyphs and letter rises are kept, so splitting
+     * colour does not change the layout or the animation.
      */
     private void drawPerLetterRainbow(@NonNull Canvas canvas,
                                       float textX,
@@ -559,26 +559,34 @@ final class LyricGlyphRun {
                 : null);
         int letter = 0;
         while (letter < count) {
-            boolean active = perLetterScanFrontPx > perLetterStartPx[letter]
-                    && perLetterScanFrontPx < perLetterEndPx[letter] + perLetterFeatherPx;
-            if (!active) {
-                int whiteStart = letter;
-                do {
-                    letter++;
-                } while (letter < count
-                        && !(perLetterScanFrontPx > perLetterStartPx[letter]
-                        && perLetterScanFrontPx < perLetterEndPx[letter] + perLetterFeatherPx));
+            if (perLetterScanFrontPx <= perLetterStartPx[letter]) {
+                // The rest of the word is still ahead of the scan: keep the waiting colour.
                 paint.setShader(null);
                 applyPaintColor(paint);
                 applyViewAlpha(paint, viewAlpha);
                 if (useGlyphPositions) {
                     drawLetterGlyphsRange(canvas, textX, glyphBase, paint, letterGlyphStarts,
-                            whiteStart, letter, byLetter);
+                            letter, count, byLetter);
                 } else {
-                    drawLetterTextRange(canvas, textX, baseline, paint, whiteStart, letter);
+                    drawLetterTextRange(canvas, textX, baseline, paint, letter, count);
                 }
+                break;
+            }
+            if (perLetterScanFrontPx >= perLetterEndPx[letter] + perLetterFeatherPx) {
+                // Already scanned: this letter keeps its own rainbow hue.
+                paint.setShader(null);
+                paint.setColor(perLetterColors[letter]);
+                applyViewAlpha(paint, viewAlpha);
+                if (useGlyphPositions) {
+                    drawLetterGlyphsRange(canvas, textX, glyphBase, paint, letterGlyphStarts,
+                            letter, letter + 1, byLetter);
+                } else {
+                    drawLetterTextRange(canvas, textX, baseline, paint, letter, letter + 1);
+                }
+                letter++;
                 continue;
             }
+            // The scan front is crossing this letter: fade from waiting colour to its hue.
             LinearGradient shader = new LinearGradient(
                     frontX - featherDrawPx, 0f, frontX, 0f,
                     perLetterColors[letter], textColor, Shader.TileMode.CLAMP);

@@ -5463,6 +5463,12 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
    }
 
    private void refreshKaraokeHighlightForSource(int sourceIndex, long highlightPositionMs, long liftPositionMs) {
+      // The next line is activated up to one scroll animation before its own timestamp; while it
+      // is still a waiting row its text must keep the sky-blue waiting colour rather than being
+      // overwritten with the active line's glyph colours.
+      if (this.monetRainbowEnabled && sourceIndex > this.visualSourceIndex) {
+         return;
+      }
       if (!this.timedLines.isEmpty() && sourceIndex >= 0 && sourceIndex < this.timedLines.size() && sourceIndex < this.sourceGroups.size()) {
          TimedLine activeLine = (TimedLine)this.timedLines.get(sourceIndex);
          if (!activeLine.prepCountdown) {
@@ -5478,10 +5484,10 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
                   int activeColor;
                   int pendingColor;
                   if (this.monetRainbowEnabled && this.monetRainbowPerChar) {
-                     // Inside the active line only the glyph under the scan wears a hue; both
-                     // finished and not-yet-scanned glyphs of this line stay white.
+                     // Per-character: characters turn to their own hue as the scan reaches them
+                     // from the front; unscanned text stays in the waiting sky-blue.
                      activeColor = MONET_RAINBOW_FINISHED_COLOR;
-                     pendingColor = MONET_RAINBOW_FINISHED_COLOR;
+                     pendingColor = MONET_RAINBOW_WAITING_COLOR;
                   } else {
                      activeColor = this.withColorAlpha(baseText, 1.0F);
                      pendingColor = this.withColorAlpha(baseText, KARAOKE_STANDBY_ALPHA);
@@ -5497,7 +5503,7 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
                   float pendingTranslationAlpha;
                   if (this.monetRainbowEnabled && this.monetRainbowPerChar) {
                      activeColor = this.withColorAlpha(MONET_RAINBOW_FINISHED_COLOR, translationAlpha);
-                     pendingColor = this.withColorAlpha(MONET_RAINBOW_FINISHED_COLOR, translationAlpha);
+                     pendingColor = this.withColorAlpha(MONET_RAINBOW_WAITING_COLOR, translationAlpha);
                      pendingTranslationAlpha = translationAlpha;
                   } else {
                      pendingTranslationAlpha = KARAOKE_STANDBY_ALPHA * translationAlpha;
@@ -8248,11 +8254,10 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
                int alphaMask = revealedColor & 0xFF000000;
                int opaqueRainbow = alphaMask | (rainbow & 0x00FFFFFF);
                if (this.rowRainbowPerChar) {
-                  // Per-character: the glyph being scanned takes its rainbow hue, and a finished
-                  // glyph falls back to white while keeping the row's alpha (translation is dimmer
-                  // only when rainbow is off).
+                  // Per-character: characters reached by the scan keep their own rainbow hue;
+                  // unscanned characters use the waiting colour passed as pendingColor.
                   glyphRevealedColor = alphaMask | (rainbow & 0x00FFFFFF);
-                  glyphFinishedColor = alphaMask | 0x00FFFFFF;
+                  glyphFinishedColor = opaqueRainbow;
                } else {
                   // Line by line: the active line (and its translation) keeps one hue and turns
                   // white only when it ends.
@@ -8281,6 +8286,11 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
                   } else {
                      glyph.setTextColorInt(glyphPendingColor);
                   }
+               } else if (!useHdrHighlight && this.rowRainbowActive && this.rowRainbowPerChar && glyph.getLetterCount() > 1) {
+                  // A word run spans several characters: colour each letter from its own codepoint
+                  // ordinal, accumulating from the front and leaving the rest in the waiting colour.
+                  glyph.setTextColorInt(glyphPendingColor);
+                  this.applyPerLetterRainbowColor(glyph, i, runStart, revealedColor, localScanX);
                } else if (localScanX >= glyph.getAdvanceWidthPx() + this.karaokeScanFeatherPx) {
                   if (useHdrHighlight) {
                      glyph.setTextColorLong(revealedHdrColor);
@@ -8290,44 +8300,6 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
                } else {
                   if (useHdrHighlight) {
                      glyph.setTextRevealScanWindowLong(pendingHdrColor, revealedHdrColor, localScanX, this.karaokeScanFeatherPx);
-                  } else if (this.rowRainbowActive && this.rowRainbowPerChar && glyph.getLetterCount() > 1) {
-                     // A word run spans several characters: colour each letter from its own
-                     // codepoint ordinal so no hue is skipped or borrowed from a neighbour.
-                     int letterCount = glyph.getLetterCount();
-                     if (this.perLetterRainbowColorScratch.length < letterCount) {
-                        this.perLetterRainbowColorScratch = new int[letterCount];
-                        this.perLetterRainbowStartScratch = new float[letterCount];
-                        this.perLetterRainbowEndScratch = new float[letterCount];
-                     }
-                     int alphaMask = revealedColor & 0xFF000000;
-                     int lastCodePoint = Math.max(0, Math.min(this.visibleCharCount - 1, this.codePointLeftPx.length - 1));
-                     float runRightFallback = lastCodePoint < this.codePointLeftPx.length && lastCodePoint < this.codePointAdvancePx.length
-                           ? this.codePointLeftPx[lastCodePoint] + this.codePointAdvancePx[lastCodePoint]
-                           : runLeftPx;
-                     for (int letter = 0; letter < letterCount; letter++) {
-                        int letterCodePoint = runStart + glyph.getLetterCodePointIndex(letter);
-                        letterCodePoint = Math.max(0, Math.min(this.visibleCharCount - 1, letterCodePoint));
-                        int hue = this.resolveCodePointRainbowColor(letterCodePoint);
-                        this.perLetterRainbowColorScratch[letter] = alphaMask | (hue & 0x00FFFFFF);
-                        float left = letterCodePoint < this.codePointLeftPx.length
-                              ? this.codePointLeftPx[letterCodePoint] - runLeftPx : 0.0F;
-                        int nextCodePoint = letter + 1 < letterCount
-                              ? runStart + glyph.getLetterCodePointIndex(letter + 1)
-                              : runStart + Math.max(1, i < this.glyphCodePointCount.length ? this.glyphCodePointCount[i] : 1);
-                        nextCodePoint = Math.max(letterCodePoint + 1, Math.min(this.visibleCharCount, nextCodePoint));
-                        float right = nextCodePoint < this.visibleCharCount && nextCodePoint < this.codePointLeftPx.length
-                              ? this.codePointLeftPx[nextCodePoint] - runLeftPx
-                              : runRightFallback - runLeftPx;
-                        if (right < left) {
-                           right = left + (letterCodePoint < this.codePointAdvancePx.length ? this.codePointAdvancePx[letterCodePoint] : 0.0F);
-                        }
-                        this.perLetterRainbowStartScratch[letter] = left;
-                        this.perLetterRainbowEndScratch[letter] = Math.max(left, right);
-                     }
-                     glyph.setTextColorInt(glyphPendingColor);
-                     glyph.setPerLetterRainbow(this.perLetterRainbowColorScratch,
-                           this.perLetterRainbowStartScratch, this.perLetterRainbowEndScratch,
-                           letterCount, localScanX, this.karaokeScanFeatherPx);
                   } else {
                      glyph.setTextRevealScanWindow(glyphPendingColor, glyphRevealedColor, localScanX, this.karaokeScanFeatherPx);
                   }
@@ -8346,6 +8318,48 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
          }
 
          this.syncUniformBlurState();
+      }
+
+      private void applyPerLetterRainbowColor(@NonNull LyricGlyphRun glyph,
+                                              int glyphIndex,
+                                              int runStart,
+                                              int revealedColor,
+                                              float scanFrontPx) {
+         int letterCount = glyph.getLetterCount();
+         if (this.perLetterRainbowColorScratch.length < letterCount) {
+            this.perLetterRainbowColorScratch = new int[letterCount];
+            this.perLetterRainbowStartScratch = new float[letterCount];
+            this.perLetterRainbowEndScratch = new float[letterCount];
+         }
+         float runLeftPx = runStart < this.codePointLeftPx.length ? this.codePointLeftPx[runStart] : 0.0F;
+         int alphaMask = revealedColor & 0xFF000000;
+         int lastCodePoint = Math.max(0, Math.min(this.visibleCharCount - 1, this.codePointLeftPx.length - 1));
+         float runRightFallback = lastCodePoint < this.codePointLeftPx.length && lastCodePoint < this.codePointAdvancePx.length
+               ? this.codePointLeftPx[lastCodePoint] + this.codePointAdvancePx[lastCodePoint]
+               : runLeftPx;
+         for (int letter = 0; letter < letterCount; letter++) {
+            int letterCodePoint = runStart + glyph.getLetterCodePointIndex(letter);
+            letterCodePoint = Math.max(0, Math.min(this.visibleCharCount - 1, letterCodePoint));
+            int hue = this.resolveCodePointRainbowColor(letterCodePoint);
+            this.perLetterRainbowColorScratch[letter] = alphaMask | (hue & 0x00FFFFFF);
+            float left = letterCodePoint < this.codePointLeftPx.length
+                  ? this.codePointLeftPx[letterCodePoint] - runLeftPx : 0.0F;
+            int nextCodePoint = letter + 1 < letterCount
+                  ? runStart + glyph.getLetterCodePointIndex(letter + 1)
+                  : runStart + Math.max(1, glyphIndex < this.glyphCodePointCount.length ? this.glyphCodePointCount[glyphIndex] : 1);
+            nextCodePoint = Math.max(letterCodePoint + 1, Math.min(this.visibleCharCount, nextCodePoint));
+            float right = nextCodePoint < this.visibleCharCount && nextCodePoint < this.codePointLeftPx.length
+                  ? this.codePointLeftPx[nextCodePoint] - runLeftPx
+                  : runRightFallback - runLeftPx;
+            if (right < left) {
+               right = left + (letterCodePoint < this.codePointAdvancePx.length ? this.codePointAdvancePx[letterCodePoint] : 0.0F);
+            }
+            this.perLetterRainbowStartScratch[letter] = left;
+            this.perLetterRainbowEndScratch[letter] = Math.max(left, right);
+         }
+         glyph.setPerLetterRainbow(this.perLetterRainbowColorScratch,
+               this.perLetterRainbowStartScratch, this.perLetterRainbowEndScratch,
+               letterCount, scanFrontPx, this.karaokeScanFeatherPx);
       }
 
       private float resolveKaraokeGlyphLiftOffsetPx(int glyphIndex, long positionMs) {
