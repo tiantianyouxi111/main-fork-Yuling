@@ -255,6 +255,10 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
    private boolean manualScrollAllowedForCurrentContent;
    private int activeTextColor;
    private int inactiveTextColor;
+   private boolean monetRainbowEnabled;
+   @Nullable
+   private int[] monetRainbowPalette;
+   private int monetRainbowBase;
    private boolean darkMode;
    private boolean hdrHighlightEnabled;
    private float hdrWhiteRatio;
@@ -849,6 +853,33 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
       android.view.Choreographer.getInstance().removeFrameCallback(this.rowBuildFrame);
       android.util.Log.w("FoliaLyrics", "Could not prepare lyric rows", error);
       if (this.lyricsErrorListener != null) this.lyricsErrorListener.run();
+   }
+
+   /**
+    * Rainbow lyric colouring for the Monet style: each lyric line steps through the palette
+    * starting at baseIndex, so consecutive songs continue where the previous one stopped.
+    * Translation rows and the rest of the poster keep the default palette.
+    */
+   public void setMonetRainbow(boolean enabled, @Nullable int[] palette, int baseIndex) {
+      boolean nextEnabled = enabled && palette != null && palette.length > 0;
+      int nextBase = nextEnabled ? ((baseIndex % palette.length) + palette.length) % palette.length : 0;
+      if (this.monetRainbowEnabled == nextEnabled && this.monetRainbowBase == nextBase
+            && (!nextEnabled || java.util.Arrays.equals(this.monetRainbowPalette, palette))) {
+         return;
+      }
+      this.monetRainbowEnabled = nextEnabled;
+      this.monetRainbowPalette = nextEnabled ? palette : null;
+      this.monetRainbowBase = nextBase;
+      this.refreshRowColors();
+   }
+
+   private int monetTextColorForSource(int sourceIndex) {
+      if (!this.monetRainbowEnabled || this.monetRainbowPalette == null || this.monetRainbowPalette.length == 0) {
+         return this.activeTextColor;
+      }
+      int[] palette = this.monetRainbowPalette;
+      int index = (this.monetRainbowBase + Math.max(0, sourceIndex)) % palette.length;
+      return palette[index];
    }
 
    /** Use the font sizes of the poster layout, in physical pixels, including its size setting. */
@@ -5029,8 +5060,10 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
             long activeTranslationHdrColor = useHdrHighlight ? this.hdrHighlightTextColor(TRANSLATION_ALPHA, hdrProgress, this.hdrWhiteRatio) : 0L;
             holder.row.setRowVisualState(active, activeTranslationColor, inactiveTranslationColor, activeTranslationHdrColor, useHdrHighlight && hdrProgress > 0.001F, blurRadiusPx);
          } else {
+            int rowMainColor = this.monetTextColorForSource(holder.sourceIndex);
+            int activeMainRowColor = this.withColorAlpha(rowMainColor, 1.0F);
             long activeMainHdrColor = useHdrHighlight ? this.hdrHighlightTextColor(1.0F, hdrProgress, this.hdrWhiteRatio) : 0L;
-            holder.row.setRowVisualState(active, activeMainColor, inactiveMainColor, activeMainHdrColor, useHdrHighlight && hdrProgress > 0.001F, blurRadiusPx);
+            holder.row.setRowVisualState(active, activeMainRowColor, activeMainRowColor, activeMainHdrColor, useHdrHighlight && hdrProgress > 0.001F, blurRadiusPx);
          }
       }
 
@@ -5273,8 +5306,9 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
                float hdrProgress = useHdrHighlight ? this.resolveSourceHdrHighlightProgress(sourceIndex) : 0.0F;
                boolean useSourceHdrHighlight = useHdrHighlight && hdrProgress > 0.001F;
                if (mainTimeline != null) {
-                  int activeColor = this.withColorAlpha(this.activeTextColor, 1.0F);
-                  int pendingColor = this.withColorAlpha(this.activeTextColor, KARAOKE_STANDBY_ALPHA);
+                  int mainTextColor = this.monetTextColorForSource(sourceIndex);
+                  int activeColor = this.withColorAlpha(mainTextColor, 1.0F);
+                  int pendingColor = this.withColorAlpha(mainTextColor, KARAOKE_STANDBY_ALPHA);
                   this.applyKaraokeTimelineToRows(group.firstMainRowIndex, group.mainRowCount, false, mainTimeline, highlightPositionMs, liftPositionMs, activeColor, pendingColor, useSourceHdrHighlight, this.hdrHighlightTextColor(1.0F, hdrProgress, this.hdrWhiteRatio), this.hdrHighlightTextColor(KARAOKE_STANDBY_ALPHA, hdrProgress, 1.0F));
                }
 
