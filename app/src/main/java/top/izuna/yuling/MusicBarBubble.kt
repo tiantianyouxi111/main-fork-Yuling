@@ -146,10 +146,10 @@ internal fun MusicBarBubble(
     val travelling by remember { derivedStateOf { frame.intValue; !motion.docked } }
     val active = opened || travelling
     val lyricsHeld = lyrics.entry != null
-    LaunchedEffect(expanded, stagePage) { if (!expanded || stagePage) queueOpen = false }
-    SideEffect { navigation?.queueOpen = queueOpen && expanded && !reflowing && !stagePage }
+    LaunchedEffect(expanded) { if (!expanded) queueOpen = false }
+    SideEffect { navigation?.queueOpen = queueOpen && expanded && !reflowing }
     DisposableEffect(navigation) { onDispose { navigation?.queueOpen = false } }
-    PinMusicBarSide(!stagePage && (lyricsHeld || reflowing || queueOpen))
+    PinMusicBarSide(lyricsHeld || reflowing || queueOpen)
     // Wake against the last intent actually stepped, including A → B → A between frames.
     LaunchedEffect(motion) {
         fun intent() = BubbleIntent(openIntent, dockIntent, pressed, geometry, gate?.pinned == true)
@@ -228,8 +228,7 @@ internal fun MusicBarBubble(
         (lyricsStyle == "nebbia" || lyricsStyle == "candy" || lyricsStyle == "hanabi") && navigation?.lyricsMenuOpen == true
     val hideForImmersive = !fused && navigation?.nebbiaChromeHidden == true &&
         navigation.lyricsRequested && !seekHeld && !queueOpen && !pressed
-    val hideForStagePage = stagePage
-    val hideBar = hideForLyricsMenu || hideForImmersive || hideForStagePage
+    val hideBar = hideForLyricsMenu || hideForImmersive
     val menuVisibility by animateFloatAsState(
         targetValue = if (hideBar) 0f else 1f,
         animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
@@ -246,8 +245,8 @@ internal fun MusicBarBubble(
     DisposableEffect(clearance, navigation) { onDispose {
         clearance?.panel=Rect.Zero
     } }
-    BackHandler(expanded && !hideForStagePage && !queueOpen && !lyricsHeld && navigation?.modalOpen != true && navigation?.insideAlbum != true) { onExpanded(false) }
-    if (!hideForStagePage) Box(Modifier.fillMaxSize().graphicsLayer {
+    BackHandler(expanded && !queueOpen && !lyricsHeld && navigation?.modalOpen != true && navigation?.insideAlbum != true) { onExpanded(false) }
+    Box(Modifier.fillMaxSize().graphicsLayer {
         alpha = menuVisibility
         translationY = (1f - menuVisibility) * 20.dp.toPx()
     }) {
@@ -292,13 +291,15 @@ internal fun MusicBarBubble(
             }
             val inLyricsPage = (lyrics.entry?.openRequested == true) || (navigation?.lyricsRequested == true)
             BubblePlayerPanel(
-                playback, cover, motion, frame, opened, lyrics, fusion, coverFrost, canFold = !lyricsHeld && !reflowing,
+                playback, cover, motion, frame, opened, lyrics, fusion, coverFrost,
+                canFold = (!lyricsHeld || stagePage) && !reflowing,
                 queueOpen = queueOpen,
                 inLyricsPage = inLyricsPage,
+                stagePage = stagePage,
                 qualityTag = trackBadge.first,
                 sourceTag = trackBadge.second,
                 onToggleQueue = { interaction++; queueOpen = !queueOpen },
-                onFold = { if (!lyricsHeld && !reflowing) { queueOpen = false; onExpanded(false) } },
+                onFold = { if ((!lyricsHeld || stagePage) && !reflowing) { queueOpen = false; onExpanded(false) } },
                 onPrevious = { interaction++; action { bridge.previous() } },
                 onToggle = { interaction++; onToggle() },
                 onNext = { interaction++; action { bridge.next() } },
@@ -348,7 +349,7 @@ private fun RecordSleeve() {
 @Composable
 private fun BubblePlayerPanel(
     playback: PlaybackSnapshot, cover: ImageBitmap?, motion: CornerMotion, frame: State<Int>, enabled: Boolean, lyrics: BubbleLyricsState, fusion: State<Float>, coverFrost: FrostBackdrop, canFold: Boolean,
-    queueOpen: Boolean, inLyricsPage: Boolean, qualityTag: String, sourceTag: String, onToggleQueue: () -> Unit,
+    queueOpen: Boolean, inLyricsPage: Boolean, stagePage: Boolean, qualityTag: String, sourceTag: String, onToggleQueue: () -> Unit,
     onFold: () -> Unit, onPrevious: () -> Unit, onToggle: () -> Unit, onNext: () -> Unit, modifier: Modifier,
     lyricsLabel: String, previewText: String, hasIssue: Boolean,
 ) {
@@ -357,7 +358,7 @@ private fun BubblePlayerPanel(
     val app = FoliaApp.from(LocalContext.current)
     // Shown on the home empty-library lyrics page: the settings entry sits directly above the
     // play/pause key, horizontally centred on it, without overlapping the queue or title.
-    val showLyricsSettings = navigation?.homeLyricsActive == true && !inLyricsPage && fusion.value < .5f
+    val showLyricsSettings = ((navigation?.homeLyricsActive == true && !inLyricsPage) || stagePage) && fusion.value < .5f
     val backLabel = "返回"
     val playing = playback.state == TransportState.PLAYING || (playback.loading && playback.state != TransportState.PAUSED)
     val hasTrack = playback.queueLength > 0

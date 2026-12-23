@@ -9,7 +9,6 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
@@ -37,7 +36,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import kotlin.math.*
 
 @Composable
-internal fun AppCornerWindows(bridge: FoliaBridge,playback: PlaybackSnapshot,onTogglePlay: () -> Unit,playerInFront: Boolean,player: @Composable ()->Unit,modifier: Modifier = Modifier,content: @Composable ()->Unit) {
+internal fun AppCornerWindows(bridge: FoliaBridge,playerInFront: Boolean,player: @Composable ()->Unit,modifier: Modifier = Modifier,content: @Composable ()->Unit) {
     val app = FoliaApp.from(LocalContext.current)
     app.appearanceVersion
     val context = LocalContext.current
@@ -84,11 +83,6 @@ internal fun AppCornerWindows(bridge: FoliaBridge,playback: PlaybackSnapshot,onT
         )
     }
     val viewport = LocalLyricsViewport.current
-    // Mirror the bottom-left lyrics-settings dock so the stage transport stays balanced.
-    val stageFooterBottom = if (viewport.landscape) 0f else MusicBarDockBottom.value + CORNER_BUTTON_DIAMETER
-    val stagePlaying = playback.state == TransportState.PLAYING ||
-        (playback.loading && playback.state != TransportState.PAUSED)
-    val stageHasTrack = playback.queueLength > 0
     // Keep absolute anchors alive across viewport changes; the attached gear reads
     // the very same card pose as MusicBar, so it cannot lag behind a second animator.
     val leftAnchor=rustTravel(viewport.left+10f,14.0,viewport.left+10f)
@@ -252,28 +246,6 @@ internal fun AppCornerWindows(bridge: FoliaBridge,playback: PlaybackSnapshot,onT
                     val s = size.width / 24f
                     scale(s, s, Offset.Zero) { drawSceneGlyph(SceneGlyph.Back, backInk) }
                 }
-            }
-            // Reproduce the main player's circular play/pause key at the stage corner.
-            val playLabel = if (stagePlaying) "暂停" else "播放"
-            val transportSize = 48f
-            Box(Modifier.absoluteOffset {
-                    IntOffset(
-                        (viewport.width - viewport.right - MusicBarDockSide.value - transportSize).dp.roundToPx(),
-                        (viewport.height - viewport.bottom - stageFooterBottom - transportSize).dp.roundToPx(),
-                    )
-                }.zIndex(.6f).size(transportSize.dp)
-                .clip(CircleShape)
-                .frostedBackdrop(frost, dark)
-                .background(MaterialTheme.colorScheme.primary.copy(alpha = .10f), CircleShape)) {
-                PlayerTransport(
-                    resource = if (stagePlaying) R.drawable.salam_transport_play else R.drawable.salam_transport_pause,
-                    label = playLabel,
-                    enabled = stageHasTrack,
-                    onClick = onTogglePlay,
-                    modifier = Modifier.fillMaxSize(),
-                    compactWeight = 1f,
-                    available = stageHasTrack,
-                )
             }
         }
         // One unified search bubble: rests as the top-centre pill on home (both orientations)

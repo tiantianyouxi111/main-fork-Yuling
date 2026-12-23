@@ -329,7 +329,7 @@ private fun FoliaScreen(bridge: FoliaBridge, resumeEpoch: Int) {
     androidx.compose.runtime.CompositionLocalProvider(LocalGripGate provides gripGate,
         LocalPlayerClearance provides clearance) {
     LyricsViewportHost(bridge) {
-    AppCornerWindows(bridge,playback=shell.playback,onTogglePlay=toggle,modifier=dockTouch,playerInFront=fullscreenMusicBarEnabled && route=="home" && playerInFront,player={
+    AppCornerWindows(bridge,modifier=dockTouch,playerInFront=fullscreenMusicBarEnabled && route=="home" && playerInFront,player={
         if (route == "home") {
             if (fullscreenMusicBarEnabled) MusicBar(bridge,shell.playback,playerFrost,playerExpanded,{playerExpanded=it},
                 toggle,action,playerProgress,screenCorner)
