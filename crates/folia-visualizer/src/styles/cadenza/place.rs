@@ -94,10 +94,10 @@ pub fn layout(
     lyrics_scale: f32,
     intensity: AnimationIntensity,
     width_ratio: f64,
-) -> Vec<Placement> {
+) -> (Vec<Placement>, f64) {
     let chars = envelopes::graphemes(&line.text);
     if chars.is_empty() || width <= 0.0 || height <= 0.0 {
-        return Vec::new();
+        return (Vec::new(), 1.0);
     }
     let px = font_px(width, chars.len(), line.words.len().max(1), lyrics_scale);
     let widths = measure_widths(&chars, px);
@@ -105,7 +105,59 @@ pub fn layout(
     let rows = wrap(&chars, &widths, limit);
     let ranges = word_ranges(line, &chars);
     let fragments = fragments(&chars, &widths, &rows, &ranges);
-    scatter(line, &fragments, px, limit, intensity)
+    let mut placements = scatter(line, &fragments, px, limit, intensity);
+    // Short landscape windows (phone landscape, small cards) would otherwise push the
+    // outer fragments past the top/bottom edge. Compress the whole cloud uniformly around
+    // the origin, including the glyph slots, so the painting stays consistent with the font.
+    let factor = cloud_fit(&placements, width, height);
+    if factor < 1.0 {
+        let f = factor as f32;
+        for placement in &mut placements {
+            placement.x *= factor;
+            placement.y *= factor;
+            placement.width *= factor;
+            placement.height *= factor;
+            for glyph in &mut placement.glyphs {
+                glyph.offset *= f;
+            }
+        }
+    }
+    (placements, factor)
+}
+
+fn cloud_fit(placements: &[Placement], width: f32, height: f32) -> f64 {
+    let mut top = 0.0_f64;
+    let mut bottom = 0.0_f64;
+    let mut left = 0.0_f64;
+    let mut right = 0.0_f64;
+    for p in placements {
+        let scale = p.scale.max(0.8) * 1.14;
+        let center_y = p.y - p.height * 0.42;
+        let half_h = p.height * scale * 0.5;
+        let center_x = p.x + p.width * 0.5;
+        let half_w = p.width * scale * 0.5;
+        top = top.min(center_y - half_h);
+        bottom = bottom.max(center_y + half_h);
+        left = left.min(center_x - half_w);
+        right = right.max(center_x + half_w);
+    }
+    let allowed_top = -f64::from(height) * 0.34;
+    let allowed_bottom = f64::from(height) * 0.48;
+    let allowed_side = f64::from(width) * 0.47;
+    let mut factor = 1.0_f64;
+    if top < allowed_top {
+        factor = factor.min((allowed_top / top).clamp(0.5, 1.0));
+    }
+    if bottom > allowed_bottom {
+        factor = factor.min((allowed_bottom / bottom).clamp(0.5, 1.0));
+    }
+    if left < -allowed_side {
+        factor = factor.min((-allowed_side / left).clamp(0.5, 1.0));
+    }
+    if right > allowed_side {
+        factor = factor.min((allowed_side / right).clamp(0.5, 1.0));
+    }
+    factor
 }
 
 fn measure_widths(chars: &[String], font_px: f32) -> Vec<f32> {

@@ -12,10 +12,11 @@ pub enum Style {
     Nebbia,
     Lumiere,
     Monet,
+    Diorama,
 }
 
 impl Style {
-    pub const ALL: [Style; 9] = [
+    pub const ALL: [Style; 10] = [
         Style::Classic,
         Style::Partita,
         Style::Still,
@@ -25,6 +26,7 @@ impl Style {
         Style::Nebbia,
         Style::Lumiere,
         Style::Monet,
+        Style::Diorama,
     ];
 
     /// Id used in settings files, the same as the original app's mode id.
@@ -39,6 +41,7 @@ impl Style {
             Style::Nebbia => "nebbia",
             Style::Lumiere => "lumiere",
             Style::Monet => "monet",
+            Style::Diorama => "diorama",
         }
     }
 
@@ -102,6 +105,10 @@ impl Style {
                 r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">"#,
                 r#"<path d="M3 9.5h7"/><path d="M3 13.5h5" opacity="0.55"/><rect x="14" y="5" width="7" height="14" rx="1.5" opacity="0.55"/></svg>"#
             ),
+            Style::Diorama => concat!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">"#,
+                r#"<path d="M12 3.5 4.5 8 12 12.5 19.5 8Zm0 9L4.5 17 12 21.5 19.5 17Z" opacity="0.85"/><path d="M4.5 8v9M19.5 8v9" opacity="0.45"/></svg>"#
+            ),
         }
     }
 
@@ -116,6 +123,7 @@ impl Style {
             Style::Nebbia => "ui.visualizerNebbia",
             Style::Lumiere => "ui.visualizerLumiere",
             Style::Monet => "ui.visualizerMonet",
+            Style::Diorama => "ui.visualizerDiorama",
         }
     }
 
@@ -131,6 +139,7 @@ impl Style {
             Style::Nebbia => crate::styles::nebbia::manifest(),
             Style::Lumiere => crate::styles::lumiere::manifest(),
             Style::Monet => crate::styles::monet::manifest(),
+            Style::Diorama => crate::styles::diorama::manifest(),
         }
     }
 
@@ -160,7 +169,8 @@ impl Style {
             | Style::Cadenza
             | Style::Nebbia
             | Style::Lumiere
-            | Style::Monet => None,
+            | Style::Monet
+            | Style::Diorama => None,
             Style::Still => Some(10),
         }
     }

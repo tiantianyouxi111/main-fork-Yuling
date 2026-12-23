@@ -503,8 +503,8 @@ internal class MonetView(context: Context, private val bridge: FoliaBridge) :
                 }
             }
         }
-        val nebbiaMode = current.style == "nebbia"
-        val effectiveTickerReady = nebbiaMode || tickerReady
+        val rustOnlyMode = current.style == "nebbia" || current.style == "cadenza" || current.style == "diorama"
+        val effectiveTickerReady = rustOnlyMode || tickerReady
         val settled = staticFrame && !current.playing && SystemClock.uptimeMillis() > interactiveUntil &&
             status != 0 && status != 3 && status != 5 && effectiveTickerReady
         if (!settled) {
@@ -533,7 +533,7 @@ internal class MonetView(context: Context, private val bridge: FoliaBridge) :
         }
     }
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (requested?.style == "nebbia") return false
+        if (requested?.style == "nebbia" || requested?.style == "cadenza" || requested?.style == "diorama") return false
         val x = event.x
         val y = event.y
         if (forwardingToTicker) {

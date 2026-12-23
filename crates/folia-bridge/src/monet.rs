@@ -218,6 +218,7 @@ struct Poster {
     ticker_lyrics: Option<Arc<Lyrics>>,
     ticker_bounds: Option<[f32; 6]>,
     tuning: Values,
+    style_font_scale: f32,
     nebbia_tuning: Values,
     nebbia_font_scale: f32,
     nebbia_energy: nebbia::RainEnergy,
@@ -226,7 +227,7 @@ struct Poster {
     pending_offset: Option<f32>,
     mobile_insets: [f32; 4],
     retry_cover: Option<Instant>,
-    presented: Option<(u64, usize, u64, u32, u32, u32, bool, bool)>,
+    presented: Option<(u64, usize, u64, u32, u32, u32, bool, &'static str)>,
     first_frame_logged: bool,
     events: Vec<(Event, Point)>,
 }
@@ -334,6 +335,7 @@ impl Poster {
             ticker_lyrics: None,
             ticker_bounds: None,
             tuning: Values::default(),
+            style_font_scale: 1.12,
             nebbia_tuning: Values::default(),
             nebbia_font_scale: 1.,
             nebbia_energy: nebbia::RainEnergy::default(),
@@ -374,7 +376,7 @@ impl Poster {
             physical.height,
             viewport.scale_factor().to_bits(),
             dark,
-            is_nebbia,
+            self.style.id(),
         );
         let status = if lyrics.lines.is_empty() { 2 } else { 1 };
         if is_nebbia {
@@ -421,6 +423,93 @@ impl Poster {
             output.present();
             self.presented = Some(key);
             return Ok(status);
+        }
+        if matches!(self.style, Style::Cadenza | Style::Diorama) {
+            if !playing
+                && self.presented == Some(key)
+                && self.ticker_lyrics.is_none()
+                && self.ticker_bounds.is_none()
+            {
+                return Ok(status | 64);
+            }
+            let audio = if playing { self.spectrum.sample(input) } else { AudioFrame::SILENT };
+            let theme = if dark { Theme::MIDNIGHT } else { Theme { background: Rgb::hex(0xf9f7f3), ..Theme::DAYLIGHT } };
+            let appearance = folia_visualizer::MonetAppearance {
+                shell_capsule: false,
+                native_ticker: false,
+                mobile_insets: self.mobile_insets,
+                ..Default::default()
+            };
+            let scene = Scene {
+                monet: &appearance,
+                style: self.style,
+                time,
+                lyrics,
+                theme: &theme,
+                audio: &audio,
+                title: std::borrow::Cow::Borrowed(&track.title),
+                artist: std::borrow::Cow::Borrowed(&track.artist),
+                album: std::borrow::Cow::Borrowed(&track.album),
+                seed: &track.online_id,
+                font_scale: self.style_font_scale,
+                stage: None,
+                preview: false,
+                backdrop: false,
+                portrait: None,
+                tuning: std::borrow::Cow::Borrowed(&self.tuning),
+            };
+            let stage = Stage::<monet::Event>::new(scene);
+            let bounds = Rectangle::with_size(size);
+            let tick = Event::Window(iced_core::window::Event::RedrawRequested(Instant::now()));
+            stage.update(&mut self.state, &tick, bounds, mouse::Cursor::Unavailable);
+            let physical = viewport.physical_size();
+            if (physical.width, physical.height) != (self.config.width, self.config.height) {
+                self.config.width = physical.width;
+                self.config.height = physical.height;
+                self.surface.configure(&self.device, &self.config);
+            }
+            let output = match self.surface.get_current_texture() {
+                Ok(frame) => frame,
+                Err(wgpu::SurfaceError::Outdated | wgpu::SurfaceError::Lost) => {
+                    self.surface.configure(&self.device, &self.config);
+                    return Ok(4);
+                }
+                Err(wgpu::SurfaceError::Timeout) => return Ok(4),
+                Err(error) => return Err(BridgeError::Playback { reason: error.to_string() }),
+            };
+            self.renderer.reset(bounds);
+            for geometry in
+                stage.draw(&self.state, &self.renderer, &iced_core::Theme::Light, bounds, mouse::Cursor::Unavailable)
+            {
+                self.renderer.draw_geometry(geometry);
+            }
+            let atmosphere = folia_render::Program::<()>::new(folia_render::Atmosphere {
+                time: time as f32,
+                grain: 0.04,
+                vignette: 0.,
+                glow_center: [0.; 2],
+                glow_radius: [0.; 2],
+                glow_rgb: [0.; 3],
+                glow_alpha: 0.,
+            });
+            let pass = iced_widget::shader::Program::draw(&atmosphere, &(), mouse::Cursor::Unavailable, bounds);
+            iced_wgpu::primitive::Renderer::draw_primitive(&mut self.renderer, bounds, pass);
+            self.renderer.present(
+                Some(folia_visualizer::color(theme.background, 1.)),
+                self.config.format,
+                &output.texture.create_view(&Default::default()),
+                &viewport,
+            );
+            output.present();
+            self.presented = Some(key);
+            let mut changes = 0;
+            if self.ticker_lyrics.take().is_some() {
+                changes |= 16;
+            }
+            if self.ticker_bounds.take().is_some() {
+                changes |= 32;
+            }
+            return Ok(changes | status);
         }
         if self.custom.is_none() && size.width >= 768. && self.retry_cover.is_some_and(|retry| retry <= Instant::now())
         {
@@ -641,6 +730,7 @@ impl FoliaBridge {
             let Some(p) = p else { return };
             p.presented = None;
             p.transparent = options.custom_background;
+            p.style_font_scale = options.font_scale.clamp(0.55, 1.7);
             let m = monet::manifest();
             p.tuning.set_number(m, "fontScale", options.font_scale);
             p.tuning.set_number(m, "portraitOffsetX", options.portrait_offset);
@@ -669,7 +759,12 @@ impl FoliaBridge {
     }
 
     pub fn set_lyrics_style(&self, style: String) {
-        let next = if style.eq_ignore_ascii_case("nebbia") { Style::Nebbia } else { Style::Monet };
+        let next = match style.to_ascii_lowercase().as_str() {
+            "nebbia" => Style::Nebbia,
+            "cadenza" | "cadenze" => Style::Cadenza,
+            "diorama" => Style::Diorama,
+            _ => Style::Monet,
+        };
         POSTER.with_borrow_mut(|p| {
             let Some(p) = p else { return };
             if p.style != next {

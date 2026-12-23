@@ -73,6 +73,7 @@ const MONET_ATLAS_FRAMES: u32 = 3600;
 #[derive(Default)]
 pub struct SceneState {
     cadenza: RefCell<styles::cadenza::Cache>,
+    diorama: RefCell<styles::diorama::Cache>,
     claddagh: RefCell<styles::claddagh::Cache>,
     classic: RefCell<LayoutCache<styles::classic::LineLayout>>,
     partita: RefCell<LayoutCache<styles::partita::PartitaLayout>>,
@@ -227,6 +228,7 @@ impl Scene<'_> {
             Style::Classic => styles::classic::draw(self, &mut state.classic.borrow_mut(), frame, size),
             Style::Nebbia => styles::nebbia::draw(self, frame, size),
             Style::Monet => styles::monet::draw(self, &mut state.monet.borrow_mut(), frame, size, place),
+            Style::Diorama => styles::diorama::draw(self, &mut state.diorama.borrow_mut(), frame, size),
         }
     }
 }

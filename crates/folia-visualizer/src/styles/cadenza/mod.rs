@@ -21,6 +21,7 @@ pub use tuning::manifest;
 
 pub struct LineLayout {
     placements: Vec<Placement>,
+    font_scale: f64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -63,9 +64,8 @@ impl Cache {
         if let Some((_, hit)) = self.entries.iter().find(|(held, _)| *held == key) {
             return Rc::clone(hit);
         }
-        let layout = Rc::new(LineLayout {
-            placements: layout(line, size.width, size.height, font_scale, intensity, width_ratio),
-        });
+        let (placements, font_scale) = layout(line, size.width, size.height, font_scale, intensity, width_ratio);
+        let layout = Rc::new(LineLayout { placements, font_scale });
         if self.entries.len() == 4 {
             self.entries.remove(0);
         }
@@ -93,7 +93,8 @@ pub fn draw(scene: &Scene<'_>, cache: &mut Cache, frame: &mut Frame, size: Size)
     let lift = (scene.time * 2.3).sin() * (3.0 + motion_energy * 8.0);
     frame.with_save(|frame| {
         scale_around(frame, origin, line_scale, 0.0);
-        let px = font_px(size.width, line.text.chars().count(), line.words.len().max(1), scale);
+        let px = (font_px(size.width, line.text.chars().count(), line.words.len().max(1), scale) as f64
+            * layout.font_scale) as f32;
         let mut placement_index = 0usize;
         for bucket in buckets(&layout.placements, scene.time, &timing) {
             for index in bucket {

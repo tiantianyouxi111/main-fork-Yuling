@@ -45,6 +45,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -85,6 +86,8 @@ internal object LyricsStyleStore {
                 "nebbia" -> "nebbia"
                 "candy" -> "candy"
                 "hanabi" -> "hanabi"
+                "cadenza" -> "cadenza"
+                "diorama" -> "diorama"
                 else -> "monet"
             }
         }
@@ -96,6 +99,8 @@ internal object LyricsStyleStore {
             "nebbia" -> "nebbia"
             "candy" -> "candy"
             "hanabi" -> "hanabi"
+            "cadenza" -> "cadenza"
+            "diorama" -> "diorama"
             else -> "monet"
         }
         loaded = true
@@ -438,6 +443,8 @@ internal fun LyricsSettingsContent(
         val isNebbia = style == "nebbia"
         val isCandy = style == "candy"
         val isHanabi = style == "hanabi"
+        val isCadenza = style == "cadenza"
+        val isDiorama = style == "diorama"
         val nebbia = settings.nebbia
         val candy = settings.candy
         Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -609,6 +616,30 @@ internal fun LyricsSettingsContent(
                         LyricsFooterActions(
                             resetEnabled = true,
                             onReset = { settings.updateCandy(settings.candyDefaults) },
+                            onDone = onClose,
+                        )
+                    } else if (isCadenza || isDiorama) {
+                        val title = if (isCadenza) "心象" else "镜台"
+                        val description = if (isCadenza)
+                            "字符散落成云，焦点字被光圈套住；音频电平会托起整行字。"
+                        else
+                            "歌词排布在蜿蜒的三维路径上，镜头沿每个方块飞行，景深与雾带逐层退去。"
+                        LyricsCardGroup(title) {
+                            Text(
+                                description,
+                                fontSize = 12.sp,
+                                color = LocalContentColor.current.copy(alpha = 0.62f),
+                                modifier = Modifier.padding(vertical = 8.dp),
+                            )
+                            LyricsDivider()
+                            LyricsSlider("歌词字号", "${(options.fontScale * 100).roundToInt()}%",
+                                options.fontScale, 0.7f..1.5f) {
+                                settings.update(options.copy(fontScale = (it * 20).roundToInt() / 20f))
+                            }
+                        }
+                        LyricsFooterActions(
+                            resetEnabled = true,
+                            onReset = { settings.update(options.copy(fontScale = 1.2f)) },
                             onDone = onClose,
                         )
                     } else {
@@ -801,6 +832,24 @@ private fun LyricsStylePicker(style: String, onSelect: (String) -> Unit) {
                 onClick = { onSelect("hanabi") },
             )
         }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            StylePreviewCard(
+                title = "心象",
+                subtitle = "Cadenza",
+                selected = style == "cadenza",
+                variant = "cadenza",
+                modifier = Modifier.weight(1f),
+                onClick = { onSelect("cadenza") },
+            )
+            StylePreviewCard(
+                title = "镜台",
+                subtitle = "Diorama",
+                selected = style == "diorama",
+                variant = "diorama",
+                modifier = Modifier.weight(1f),
+                onClick = { onSelect("diorama") },
+            )
+        }
     }
 }
 
@@ -816,6 +865,9 @@ private fun StylePreviewCard(
     val nebbia = variant == "nebbia"
     val candy = variant == "candy"
     val hanabi = variant == "hanabi"
+    val cadenza = variant == "cadenza"
+    val diorama = variant == "diorama"
+    val darkPreview = nebbia || hanabi || cadenza || diorama
     val accent = MaterialTheme.colorScheme.primary
     val borderColor by animateColorAsState(
         if (selected) accent else LocalContentColor.current.copy(alpha = 0.14f),
@@ -831,15 +883,17 @@ private fun StylePreviewCard(
         nebbia -> Brush.linearGradient(listOf(Color(0xFF101829), Color(0xFF1E293B), Color(0xFF282436)))
         candy -> Brush.linearGradient(listOf(Color(0xFFFDE7F3), Color(0xFFE9E4FF), Color(0xFFDFF6F3)))
         hanabi -> Brush.linearGradient(listOf(Color(0xFF0B0D24), Color(0xFF1B1F44), Color(0xFF2A1B3D)))
+        cadenza -> Brush.linearGradient(listOf(Color(0xFF121726), Color(0xFF20223A), Color(0xFF2D2742)))
+        diorama -> Brush.linearGradient(listOf(Color(0xFF060A15), Color(0xFF0D1730), Color(0xFF181437)))
         else -> Brush.linearGradient(listOf(Color(0xFFFBF9F5), Color(0xFFF1ECE2)))
     }
     val textPrimary = when {
-        nebbia || hanabi -> Color(0xFFF4F6FA)
+        darkPreview -> Color(0xFFF4F6FA)
         candy -> Color(0xFF3B2B3F)
         else -> Color(0xFF1C1917)
     }
     val textSecondary = when {
-        nebbia || hanabi -> Color(0xFFA8B5CC)
+        darkPreview -> Color(0xFFA8B5CC)
         candy -> Color(0xFF8A6E93)
         else -> Color(0xFF78716C)
     }
@@ -854,7 +908,64 @@ private fun StylePreviewCard(
             .padding(horizontal = 12.dp, vertical = 10.dp),
     ) {
         Canvas(Modifier.matchParentSize()) {
-            if (nebbia) {
+            if (cadenza) {
+                // Scattered glyph dots gathered around a haloed focus character.
+                val halo = Offset(size.width * 0.27f, size.height * 0.52f)
+                drawCircle(Color(0x33FFD8A8), radius = size.height * 0.33f, center = halo)
+                drawCircle(Color(0xCCFFD8A8), radius = size.height * 0.23f, center = halo, style = Stroke(width = 1.8f))
+                drawCircle(Color(0xFFFFE8C8), radius = size.height * 0.055f, center = halo)
+                val dots = listOf(
+                    Offset(0.48f, 0.24f), Offset(0.62f, 0.62f), Offset(0.78f, 0.36f),
+                    Offset(0.88f, 0.72f), Offset(0.55f, 0.82f), Offset(0.72f, 0.18f),
+                )
+                dots.forEachIndexed { index, at ->
+                    drawCircle(
+                        Color(if (index % 2 == 0) 0x99B9C8FF else 0x77C4B5FD),
+                        radius = size.height * (0.035f + (index % 3) * 0.012f),
+                        center = Offset(size.width * at.x, size.height * at.y),
+                    )
+                }
+                drawLine(
+                    Color(0x55FFD8A8),
+                    start = Offset(size.width * 0.41f, size.height * 0.34f),
+                    end = Offset(size.width * 0.48f, size.height * 0.26f),
+                    strokeWidth = 1.2f,
+                )
+            } else if (diorama) {
+                // Receding slabs on a winding corridor: three depth planes with guide rails.
+                drawLine(
+                    Color(0x338DD5FF),
+                    start = Offset(size.width * 0.18f, size.height * 0.56f),
+                    end = Offset(size.width * 0.82f, size.height * 0.30f),
+                    strokeWidth = 1.0f,
+                )
+                drawLine(
+                    Color(0x228DD5FF),
+                    start = Offset(size.width * 0.18f, size.height * 0.56f),
+                    end = Offset(size.width * 0.82f, size.height * 0.80f),
+                    strokeWidth = 1.0f,
+                )
+                drawCircle(Color(0x338DD5FF), radius = size.height * 0.24f,
+                    center = Offset(size.width * 0.42f, size.height * 0.5f))
+                drawRoundRect(
+                    Color(0x662A3A62),
+                    topLeft = Offset(size.width * 0.48f, size.height * 0.30f),
+                    size = Size(size.width * 0.30f, size.height * 0.13f),
+                    cornerRadius = CornerRadius(3f, 3f),
+                )
+                drawRoundRect(
+                    Color(0x99C4B5FD),
+                    topLeft = Offset(size.width * 0.55f, size.height * 0.46f),
+                    size = Size(size.width * 0.32f, size.height * 0.16f),
+                    cornerRadius = CornerRadius(3f, 3f),
+                )
+                drawRoundRect(
+                    Color(0x667DD3FC),
+                    topLeft = Offset(size.width * 0.38f, size.height * 0.64f),
+                    size = Size(size.width * 0.26f, size.height * 0.13f),
+                    cornerRadius = CornerRadius(3f, 3f),
+                )
+            } else if (nebbia) {
                 // Soft warm streetlight bokeh + diagonal raindrop hints on night glass.
                 drawCircle(
                     brush = Brush.radialGradient(
@@ -939,7 +1050,14 @@ private fun StylePreviewCard(
                     .align(Alignment.TopEnd)
                     .size(8.dp)
                     .clip(CircleShape)
-                    .background(if (nebbia) Color(0xFFFFC078) else accent),
+                    .background(
+                        when {
+                            nebbia -> Color(0xFFFFC078)
+                            cadenza -> Color(0xFFFFD8A8)
+                            diorama -> Color(0xFF7DD3FC)
+                            else -> accent
+                        },
+                    ),
             )
         }
     }

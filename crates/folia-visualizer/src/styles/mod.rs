@@ -3,6 +3,7 @@
 pub mod cadenza;
 pub mod claddagh;
 pub mod classic;
+pub mod diorama;
 pub mod glow;
 pub mod lumiere;
 pub mod monet;

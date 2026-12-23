@@ -96,7 +96,7 @@ pub fn quick_controls(style: Style, values: &Values) -> Vec<QuickControl> {
                 kind: QuickKind::Cycle,
             },
         ],
-        Style::Cadenza | Style::Still => Vec::new(),
+        Style::Cadenza | Style::Still | Style::Diorama => Vec::new(),
     }
 }
 
