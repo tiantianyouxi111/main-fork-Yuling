@@ -157,6 +157,7 @@ pub struct MonetOptions {
     pub use_custom: bool,
     pub portrait_path: String,
     pub portrait_offset: f32,
+    pub custom_background: bool,
 }
 
 #[derive(uniffi::Record)]
@@ -204,6 +205,8 @@ fn ticker_line(line: &folia_core::Line) -> MonetTickerLine {
 struct Poster {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
+    supports_alpha: bool,
+    transparent: bool,
     session: Option<(Arc<FoliaBridge>, i64, String, String)>,
     filter: Option<monet::MaskFilter>,
     spectrum: Spectrum,
@@ -285,11 +288,23 @@ impl Poster {
         let init_w = width.clamp(1, max_dim);
         let init_h = height.clamp(1, max_dim);
         let mut config = surface.get_default_config(&adapter, init_w, init_h).ok_or("missing surface format")?;
-        if let Some(format) = surface.get_capabilities(&adapter).formats.into_iter().find(|f| !f.is_srgb()) {
+        let capabilities = surface.get_capabilities(&adapter);
+        if let Some(format) = capabilities.formats.iter().copied().find(|f| !f.is_srgb()) {
             config.format = format;
         }
+        let alpha_mode = if capabilities.alpha_modes.contains(&wgpu::CompositeAlphaMode::PreMultiplied) {
+            wgpu::CompositeAlphaMode::PreMultiplied
+        } else if capabilities.alpha_modes.contains(&wgpu::CompositeAlphaMode::Inherit) {
+            wgpu::CompositeAlphaMode::Inherit
+        } else if capabilities.alpha_modes.contains(&wgpu::CompositeAlphaMode::PostMultiplied) {
+            wgpu::CompositeAlphaMode::PostMultiplied
+        } else {
+            wgpu::CompositeAlphaMode::Opaque
+        };
+        let supports_alpha = alpha_mode != wgpu::CompositeAlphaMode::Opaque;
+        config.alpha_mode = alpha_mode;
         config.view_formats.clear();
-        tracing::info!(format = ?config.format, width = init_w, height = init_h, "wgpu surface configuring");
+        tracing::info!(format = ?config.format, ?alpha_mode, supports_alpha, width = init_w, height = init_h, "wgpu surface configuring");
         surface.configure(&device, &config);
         static FONTS: Once = Once::new();
         FONTS.call_once(|| {
@@ -306,6 +321,8 @@ impl Poster {
         Ok(Self {
             surface,
             config,
+            supports_alpha,
+            transparent: false,
             session: None,
             filter: None,
             spectrum: Spectrum::new()?,
@@ -500,23 +517,34 @@ impl Poster {
         if let Some(rail) = self.state.take_monet_rail() {
             iced_wgpu::primitive::Renderer::draw_primitive(&mut self.renderer, bounds, rail);
         }
-        // The shared now-playing atmosphere composites grain above the Monet canvas.
-        let atmosphere = folia_render::Program::<()>::new(folia_render::Atmosphere {
-            time: time as f32,
-            grain: 0.04,
-            vignette: 0.,
-            glow_center: [0.; 2],
-            glow_radius: [0.; 2],
-            glow_rgb: [0.; 3],
-            glow_alpha: 0.,
-        });
-        let pass = iced_widget::shader::Program::draw(&atmosphere, &(), mouse::Cursor::Unavailable, bounds);
-        iced_wgpu::primitive::Renderer::draw_primitive(&mut self.renderer, bounds, pass);
+        // Transparent surface mode lets a user-supplied photo or video show through behind the
+        // Monet chrome. The Android layer keeps the usual paper ground underneath, so surfaces
+        // without an alpha mode (or when the feature is off) still get the opaque theme paper.
+        let transparent = self.transparent && self.supports_alpha;
+        if !transparent {
+            // The shared now-playing atmosphere composites grain above the Monet canvas.
+            let atmosphere = folia_render::Program::<()>::new(folia_render::Atmosphere {
+                time: time as f32,
+                grain: 0.04,
+                vignette: 0.,
+                glow_center: [0.; 2],
+                glow_radius: [0.; 2],
+                glow_rgb: [0.; 3],
+                glow_alpha: 0.,
+            });
+            let pass = iced_widget::shader::Program::draw(&atmosphere, &(), mouse::Cursor::Unavailable, bounds);
+            iced_wgpu::primitive::Renderer::draw_primitive(&mut self.renderer, bounds, pass);
+        }
         if log_first {
             tracing::info!("monet first frame presenting");
         }
+        let clear = if transparent {
+            folia_visualizer::color(Rgb::hex(0x000000), 0.)
+        } else {
+            folia_visualizer::color(theme.background, 1.)
+        };
         self.renderer.present(
-            Some(folia_visualizer::color(theme.background, 1.)),
+            Some(clear),
             self.config.format,
             &output.texture.create_view(&Default::default()),
             &viewport,
@@ -612,6 +640,7 @@ impl FoliaBridge {
         POSTER.with_borrow_mut(|p| {
             let Some(p) = p else { return };
             p.presented = None;
+            p.transparent = options.custom_background;
             let m = monet::manifest();
             p.tuning.set_number(m, "fontScale", options.font_scale);
             p.tuning.set_number(m, "portraitOffsetX", options.portrait_offset);

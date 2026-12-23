@@ -67,6 +67,8 @@ internal fun MonetLyrics(bridge: FoliaBridge, playback: PlaybackSnapshot, dark: 
     val context = LocalContext.current
     val settings = remember(context) { FoliaApp.from(context).monetPreferences }
     val rainbowPerChar = settings.rainbowPerChar
+    val backgroundUri = settings.backgroundUri
+    val backgroundKind = settings.backgroundKind
     val isNebbia = settings.style == "nebbia"
     val isCandy = settings.style == "candy"
     val isHanabi = settings.style == "hanabi"
@@ -107,6 +109,9 @@ internal fun MonetLyrics(bridge: FoliaBridge, playback: PlaybackSnapshot, dark: 
         onDispose { lifecycle.removeObserver(observer) }
     }
     val rendering = active && started && !LocalPlayerCoversPage.current
+    val hasCustomBackground = settings.style == "monet" && backgroundUri.isNotEmpty() &&
+        (backgroundKind == "image" || backgroundKind == "video")
+    val showCustomBackground = hasCustomBackground && (backgroundKind == "image" || selected)
     val navigation = LocalCornerNavigation.current
     val displaySettings = remember(context) { FoliaApp.from(context).displaySettings }
     val tapToHideEnabled = displaySettings.lyricsTapToHideEnabled
@@ -174,29 +179,45 @@ internal fun MonetLyrics(bridge: FoliaBridge, playback: PlaybackSnapshot, dark: 
                     onFailure = { message -> failure = message },
                 )
             } else {
-                AndroidView(factory = { MonetPosterView(it, bridge).also { view -> posterView = view } }, modifier = Modifier.fillMaxSize(),
-                    onRelease = { if (posterView === it) posterView = null; it.release() }, update = {
-                        it.poster.onFramePresented = frost::sourceFramePresented
-                        it.poster.onPortraitOffset = { x -> settings.update(settings.value.copy(portraitOffset = x)) }
-                        it.poster.onBackgroundTap = {
-                            if (supportsImmersive && controlsVisible) {
-                                navigation?.let { nav ->
-                                    if (nav.nebbiaChromeHidden) {
-                                        nav.nebbiaChromeHidden = false
-                                        nav.bumpNebbiaInteraction()
-                                    } else if (tapToHideEnabled) {
-                                        nav.nebbiaChromeHidden = true
-                                        nav.bumpNebbiaInteraction()
+                Box(Modifier.fillMaxSize()) {
+                    if (showCustomBackground) {
+                        key(backgroundUri, backgroundKind) {
+                            if (backgroundKind == "video") {
+                                MonetVideoBackground(
+                                    uri = backgroundUri,
+                                    playing = rendering,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            } else {
+                                MonetImageBackground(uri = backgroundUri, modifier = Modifier.fillMaxSize())
+                            }
+                        }
+                    }
+                    AndroidView(factory = { MonetPosterView(it, bridge).also { view -> posterView = view } }, modifier = Modifier.fillMaxSize(),
+                        onRelease = { if (posterView === it) posterView = null; it.release() }, update = {
+                            it.poster.onFramePresented = frost::sourceFramePresented
+                            it.poster.onPortraitOffset = { x -> settings.update(settings.value.copy(portraitOffset = x)) }
+                            it.poster.onBackgroundTap = {
+                                if (supportsImmersive && controlsVisible) {
+                                    navigation?.let { nav ->
+                                        if (nav.nebbiaChromeHidden) {
+                                            nav.nebbiaChromeHidden = false
+                                            nav.bumpNebbiaInteraction()
+                                        } else if (tapToHideEnabled) {
+                                            nav.nebbiaChromeHidden = true
+                                            nav.bumpNebbiaInteraction()
+                                        }
                                     }
                                 }
                             }
-                        }
-                        it.report = { result -> status = result; onStatus(result) }
-                        // 卡片预览始终交给原生渲染：样式选成糖果派对时也让 Rust 按莫奈画，
-                        // 否则卡片会因为没有 ticker 而只剩背景。
-                        it.update(source, playback, dark, if (isCandy || isHanabi) "monet" else settings.style,
-                            settings.value, settings.nebbia, rendering, viewport, rainbowPerChar)
-                    })
+                            it.report = { result -> status = result; onStatus(result) }
+                            // 卡片预览始终交给原生渲染：样式选成糖果派对时也让 Rust 按莫奈画，
+                            // 否则卡片会因为没有 ticker 而只剩背景。
+                            it.update(source, playback, dark, if (isCandy || isHanabi) "monet" else settings.style,
+                                settings.value, settings.nebbia, rendering, viewport, rainbowPerChar,
+                                customBackground = showCustomBackground)
+                        })
+                }
             }
             // Nebbia handles taps across the whole glass; portrait Monet handles blank-area taps inside MonetPosterView so lyrics stay scrollable when chrome is hidden. The candy scene has nothing to scroll, so it toggles the chrome from a full-size catcher.
             if (controlsVisible && (isNebbia || candyStage) && (tapToHideEnabled || chromeHidden)) {
@@ -249,7 +270,7 @@ internal fun MonetLyrics(bridge: FoliaBridge, playback: PlaybackSnapshot, dark: 
  * camera at any time without waiting for GPU creation or a pending present. */
 internal class MonetView(context: Context, private val bridge: FoliaBridge) :
     TextureView(context), TextureView.SurfaceTextureListener {
-    private data class Scene(val song: ArtworkOwner?, val dark: Boolean, val playing: Boolean, val style: String, val options: MonetOptions, val nebbia: NebbiaOptions, val active: Boolean, val viewport: LyricsViewport)
+    private data class Scene(val song: ArtworkOwner?, val dark: Boolean, val playing: Boolean, val style: String, val options: MonetOptions, val nebbia: NebbiaOptions, val active: Boolean, val viewport: LyricsViewport, val customBackground: Boolean)
     private var requested: Scene? = null
     private var songGeneration = 0L
     private var serial = 0
@@ -304,10 +325,14 @@ internal class MonetView(context: Context, private val bridge: FoliaBridge) :
 
     private external fun drawFrame(width: Int, height: Int, density: Float, dark: Boolean, left: Float, top: Float, right: Float, bottom: Float): Int
 
-    init { surfaceTextureListener = this }
+    init {
+        // 透明表面只在自定义背景开启时清透明底；平时仍由 Rust 清主题纸色。
+        isOpaque = false
+        surfaceTextureListener = this
+    }
 
-    fun update(owner: ArtworkOwner?, dark: Boolean, playing: Boolean, style: String, options: MonetOptions, nebbia: NebbiaOptions, active: Boolean, viewport: LyricsViewport) {
-        val next = Scene(owner, dark, playing, style, options, nebbia, active, viewport)
+    fun update(owner: ArtworkOwner?, dark: Boolean, playing: Boolean, style: String, options: MonetOptions, nebbia: NebbiaOptions, active: Boolean, viewport: LyricsViewport, customBackground: Boolean = false) {
+        val next = Scene(owner, dark, playing, style, options, nebbia, active, viewport, customBackground)
         if (requested == next || disposed) return
         if (requested?.song != owner) songGeneration++
         val generation = songGeneration
@@ -438,9 +463,10 @@ internal class MonetView(context: Context, private val bridge: FoliaBridge) :
                 bridge.setLyricsStyle(current.style)
                 appliedStyle = current.style
             }
-            if (applied != current.options) {
-                bridge.configureMonet(current.options)
-                applied = current.options
+            val effectiveOptions = if (current.customBackground) current.options.copy(customBackground = true) else current.options
+            if (applied != effectiveOptions) {
+                bridge.configureMonet(effectiveOptions)
+                applied = effectiveOptions
             }
             if (appliedNebbia != current.nebbia) {
                 bridge.configureNebbia(current.nebbia)

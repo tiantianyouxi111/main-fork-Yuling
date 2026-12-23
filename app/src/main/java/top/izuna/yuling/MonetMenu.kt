@@ -1,6 +1,7 @@
 package top.izuna.yuling
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -112,7 +113,8 @@ internal class MonetPreferences(context: Context) {
     private val folder = File(appContext.filesDir, "monet_portraits")
     val defaults = MonetOptions(fontScale = 1.2f, keywordColoring = true, rainbowLyrics = false,
         showDescription = true, squarePortrait = true, showHanger = true, showSpectrum = true,
-        lineSpectrum = false, useCustom = false, portraitPath = "", portraitOffset = 0f)
+        lineSpectrum = false, useCustom = false, portraitPath = "", portraitOffset = 0f,
+        customBackground = false)
     val candyDefaults = CandyOptions()
     val hanabiDefaults = HanabiOptions()
 
@@ -128,11 +130,29 @@ internal class MonetPreferences(context: Context) {
         private set
     var rainbowPerChar by mutableStateOf(store.getBoolean("rainbowPerChar", true))
         private set
+    var backgroundUri by mutableStateOf(store.getString("backgroundUri", "").orEmpty())
+        private set
+    var backgroundKind by mutableStateOf(store.getString("backgroundKind", "").orEmpty())
+        private set
 
     fun updateRainbowPerChar(next: Boolean) {
         if (rainbowPerChar == next) return
         rainbowPerChar = next
         store.edit().putBoolean("rainbowPerChar", next).apply()
+    }
+
+    fun updateBackground(uri: String, kind: String) {
+        if (backgroundUri == uri && backgroundKind == kind) return
+        backgroundUri = uri
+        backgroundKind = kind
+        store.edit().putString("backgroundUri", uri).putString("backgroundKind", kind).apply()
+    }
+
+    fun clearBackground() {
+        if (backgroundUri.isEmpty() && backgroundKind.isEmpty()) return
+        backgroundUri = ""
+        backgroundKind = ""
+        store.edit().remove("backgroundUri").remove("backgroundKind").apply()
     }
 
     var value by mutableStateOf(defaults.copy(
@@ -393,6 +413,25 @@ internal fun LyricsSettingsContent(
             finally { importing = false }
         }
     }
+    var backgroundError by remember { mutableStateOf<String?>(null) }
+    val imageBackgroundPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            backgroundError = null
+            settings.updateBackground(uri.toString(), "image")
+        }
+    }
+    val videoBackgroundPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            backgroundError = null
+            settings.updateBackground(uri.toString(), "video")
+        }
+    }
     // A glass bubble has no Material Surface to supply its content colour.
     CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
         val style = settings.style
@@ -615,6 +654,58 @@ internal fun LyricsSettingsContent(
                                 }
                             }
                         }
+                        LyricsCardGroup("自定义背景") {
+                            Row(
+                                Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                LyricsPillButton(
+                                    label = if (settings.backgroundKind == "image" && settings.backgroundUri.isNotEmpty()) "更换背景图片" else "选择背景图片",
+                                    primary = false,
+                                    enabled = true,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        runCatching { imageBackgroundPicker.launch(arrayOf("image/*")) }
+                                            .onFailure { backgroundError = "无法打开图片选择器。" }
+                                    },
+                                )
+                                LyricsPillButton(
+                                    label = if (settings.backgroundKind == "video" && settings.backgroundUri.isNotEmpty()) "更换背景视频" else "选择背景视频",
+                                    primary = false,
+                                    enabled = true,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        runCatching { videoBackgroundPicker.launch(arrayOf("video/*")) }
+                                            .onFailure { backgroundError = "无法打开视频选择器。" }
+                                    },
+                                )
+                            }
+                            if (settings.backgroundUri.isNotEmpty()) {
+                                LyricsDivider()
+                                Row(
+                                    Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        if (settings.backgroundKind == "video") "当前：视频背景" else "当前：图片背景",
+                                        fontSize = 12.sp,
+                                        color = LocalContentColor.current.copy(alpha = 0.62f),
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    LyricsPillButton(
+                                        label = "清除背景",
+                                        primary = false,
+                                        enabled = true,
+                                        onClick = { settings.clearBackground() },
+                                    )
+                                }
+                            }
+                            backgroundError?.let {
+                                Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.sp,
+                                    modifier = Modifier.padding(bottom = 6.dp))
+                            }
+                        }
                         LyricsCardGroup("宽屏肖像") {
                             MonetSwitch("显示肖像拖动柄", options.showHanger) {
                                 settings.update(options.copy(showHanger = it))
@@ -657,7 +748,11 @@ internal fun LyricsSettingsContent(
                         }
                         LyricsFooterActions(
                             resetEnabled = !importing,
-                            onReset = { settings.update(settings.defaults); settings.updateRainbowPerChar(true) },
+                            onReset = {
+                                settings.update(settings.defaults)
+                                settings.updateRainbowPerChar(true)
+                                settings.clearBackground()
+                            },
                             onDone = onClose,
                         )
                     }

@@ -269,7 +269,7 @@ internal class MonetPosterView(context: Context, bridge: FoliaBridge) : FrameLay
         view.setMonetTextSize(rect[4], rect[5], viewport.landscape)
     }
 
-    fun update(song: ArtworkOwner?, snapshot: PlaybackSnapshot, night: Boolean, style: String, options: MonetOptions, nebbia: NebbiaOptions, visible: Boolean, viewport: LyricsViewport, perCharRainbow: Boolean = true) {
+    fun update(song: ArtworkOwner?, snapshot: PlaybackSnapshot, night: Boolean, style: String, options: MonetOptions, nebbia: NebbiaOptions, visible: Boolean, viewport: LyricsViewport, perCharRainbow: Boolean = true, customBackground: Boolean = false) {
         this.viewport = viewport
         val changed = owner != song
         val styleChanged = this.style != style
@@ -325,7 +325,7 @@ internal class MonetPosterView(context: Context, bridge: FoliaBridge) : FrameLay
             if (snap) ticker?.snapToPosition(position, lyricPlaying)
             else ticker?.setPlaybackState(position, lyricPlaying)
         }
-        poster.update(song, night, playing, style, options, nebbia, visible, viewport)
+        poster.update(song, night, playing, style, options, nebbia, visible, viewport, customBackground)
     }
 
     private fun publish() {
