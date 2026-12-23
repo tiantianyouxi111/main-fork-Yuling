@@ -209,6 +209,9 @@ internal class MonetPosterView(context: Context, bridge: FoliaBridge) : FrameLay
             ticker = it
             it.visibility = View.INVISIBLE
             it.applyDarkMode(dark)
+            // Portrait lyric rows are large and close together; keep waiting lines crisp instead
+            // of applying the landscape depth blur that made them unreadable.
+            it.setLyricsDepthBlurEnabled(viewport.landscape)
             it.setOnLyricSeekListener { ms -> seekSnapPending = true; poster.seek(ms) }
             it.setOnBlankTapListener { poster.onBackgroundTap() }
             addView(it, LayoutParams(0, 0))
@@ -271,6 +274,7 @@ internal class MonetPosterView(context: Context, bridge: FoliaBridge) : FrameLay
 
     fun update(song: ArtworkOwner?, snapshot: PlaybackSnapshot, night: Boolean, style: String, options: MonetOptions, nebbia: NebbiaOptions, visible: Boolean, viewport: LyricsViewport, perCharRainbow: Boolean = true, customBackground: Boolean = false) {
         this.viewport = viewport
+        ticker?.setLyricsDepthBlurEnabled(viewport.landscape)
         val changed = owner != song
         val styleChanged = this.style != style
         if (changed) {

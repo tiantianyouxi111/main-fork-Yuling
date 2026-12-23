@@ -893,10 +893,18 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
    }
 
    /**
-    * Unscanned part of the active line in per-character rainbow mode: white on the dark stage,
-    * sky-blue in light mode. Waiting rows after the active line stay sky-blue.
+    * Unscanned part of the active line in per-character rainbow mode: sky-blue on the dark stage,
+    * white in light mode.
     */
    private int monetRainbowActiveWaitingColor() {
+      return this.darkMode ? MONET_RAINBOW_WAITING_COLOR : 0xFFFFFFFF;
+   }
+
+   /**
+    * Waiting rows after the active line: white on the dark stage, sky-blue in light mode so the
+    * waiting text stays readable against the paper background.
+    */
+   private int monetRainbowWaitingRowColor() {
       return this.darkMode ? 0xFFFFFFFF : MONET_RAINBOW_WAITING_COLOR;
    }
 
@@ -5214,8 +5222,8 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
          boolean active = holder.sourceIndex == this.visualSourceIndex;
          float hdrProgress = useHdrHighlight ? this.resolveSourceHdrHighlightProgress(holder.sourceIndex) : 0.0F;
          float blurRadiusPx = this.resolveRowBlurRadiusPx(holder, allowBlur, collapsedSpan);
-         // Waiting lines after the one being sung share the light sky-blue waiting colour in
-         // both rainbow modes; lines already sung fall back to the white base colour.
+         // Waiting lines after the one being sung use the opposite of the active line's
+         // unscanned suffix colour: white on the dark stage, sky-blue on the light paper.
          boolean waitingRow = rainbowOn && holder.sourceIndex > this.visualSourceIndex;
          if (holder.translation) {
             // The active translation follows the main line's hue: one shared hue per line in
@@ -5229,7 +5237,7 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
             holder.row.setRowRainbow(rainbowStart >= 0 ? this.monetRainbowPalette : null, rainbowStart,
                   this.monetRainbowPerChar, rainbowPaletteIndices);
             int translationColor = waitingRow
-                  ? this.withColorAlpha(MONET_RAINBOW_WAITING_COLOR, translationAlpha)
+                  ? this.withColorAlpha(this.monetRainbowWaitingRowColor(), translationAlpha)
                   : (active ? activeTranslationColor : inactiveTranslationColor);
             long activeTranslationHdrColor = useHdrHighlight ? this.hdrHighlightTextColor(translationAlpha, hdrProgress, this.hdrWhiteRatio) : 0L;
             holder.row.setRowVisualState(active, translationColor, translationColor, activeTranslationHdrColor, useHdrHighlight && hdrProgress > 0.001F, blurRadiusPx);
@@ -5237,7 +5245,7 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
             boolean rainbowRow = active && rainbowOn;
             int rainbowStart = rainbowRow ? this.monetRowRainbowStart(holder.sourceIndex, holder.lineCodePointStart, false) : -1;
             holder.row.setRowRainbow(rainbowStart >= 0 ? this.monetRainbowPalette : null, rainbowStart, this.monetRainbowPerChar);
-            int rowMainColor = waitingRow ? MONET_RAINBOW_WAITING_COLOR : (active ? activeMainColor : inactiveMainColor);
+            int rowMainColor = waitingRow ? this.monetRainbowWaitingRowColor() : (active ? activeMainColor : inactiveMainColor);
             long activeMainHdrColor = useHdrHighlight ? this.hdrHighlightTextColor(1.0F, hdrProgress, this.hdrWhiteRatio) : 0L;
             holder.row.setRowVisualState(active, rowMainColor, rowMainColor, activeMainHdrColor, useHdrHighlight && hdrProgress > 0.001F, blurRadiusPx);
          }

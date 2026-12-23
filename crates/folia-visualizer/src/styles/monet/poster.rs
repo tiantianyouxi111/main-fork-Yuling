@@ -178,7 +178,7 @@ fn foreground(scene: &Scene<'_>, cache: &mut Cache, frame: &mut Frame, layout: &
     if values.flag(manifest, "showAudioVisualization") {
         let progress = intro(time, 0.8, 1.2);
         let rect = Rectangle { y: layout.audio.y + 15.0 * (1.0 - progress), ..layout.audio };
-        draw_audio(frame, rect, scene, values.choice(manifest, "audioStyle") == "line", progress, cache.gpu.as_ref());
+        draw_audio(frame, rect, scene, values.choice(manifest, "audioStyle") == "line", progress);
     }
 }
 
@@ -858,12 +858,11 @@ fn draw_audio(
     scene: &Scene<'_>,
     line: bool,
     progress: f32,
-    gpu: Option<&std::cell::RefCell<super::rail_gpu::Rows>>,
 ) {
     if scene.preview {
         draw_static_audio(frame, rect, scene, line, progress);
     } else {
-        draw_live_audio(frame, rect, scene, line, progress, gpu);
+        draw_live_audio(frame, rect, scene, line, progress);
     }
 }
 
@@ -898,7 +897,6 @@ fn draw_live_audio(
     scene: &Scene<'_>,
     line: bool,
     progress: f32,
-    gpu: Option<&std::cell::RefCell<super::rail_gpu::Rows>>,
 ) {
     let (power, bands, raw) = playback_spectrum(scene);
     let millis = scene.time * 1000.0;
@@ -927,7 +925,9 @@ fn draw_live_audio(
         frame.stroke(&curve(&points), stroke_gradient(across, 2.0));
         return;
     }
-    let mut gpu = gpu.map(|rows| rows.borrow_mut());
+    // Draw the bars on the same canvas layer as the curve. Sending them through the custom GPU
+    // primitive added a second shader pass per frame, which made the retained title and the
+    // native lyric ticker flicker on Android.
     let gap = rect.width / 72.0;
     for index in 0..72 {
         let band = band_at(bands, raw, index as f64 / 71.0);
@@ -940,11 +940,7 @@ fn draw_live_audio(
         ) as f32;
         let x = rect.x + index as f32 * gap + gap * 0.14;
         let bar = Rectangle { x, y: y0 + rect.height - bar, width: (gap * 0.34).max(1.35), height: bar };
-        if let Some(rows) = &mut gpu {
-            rows.spectrum_bar(bar, rect, color(scene.theme.primary, progress));
-        } else {
-            frame.fill_rectangle(bar.position(), bar.size(), Fill::from(across));
-        }
+        frame.fill_rectangle(bar.position(), bar.size(), Fill::from(across));
     }
 }
 
