@@ -177,6 +177,9 @@ pub struct Rail {
 pub(super) struct Ctx<'a> {
     pub(super) theme: &'a crate::MonetAppearance,
     pub(super) keywords: bool,
+    /// Rainbow lyric colouring: each line takes the next hue of 红橙黄绿青蓝紫.
+    pub(super) rainbow: bool,
+    pub(super) rainbow_base: usize,
     pub(super) typography: crate::Typography,
     pub(super) lines: &'a [Line],
     pub(super) lyric_px: f32,
@@ -188,9 +191,13 @@ pub(super) struct Ctx<'a> {
 
 impl<'a> Ctx<'a> {
     fn new(scene: &'a Scene<'_>, layout: &Layout) -> Self {
+        let rainbow = scene.tuning.flag(super::tuning::manifest(), "rainbowLyrics");
         Ctx {
             theme: scene.monet,
-            keywords: scene.tuning.flag(super::tuning::manifest(), "keywordColoringEnabled"),
+            // Rainbow lines own the whole line's hue, so keyword colours step aside.
+            keywords: !rainbow && scene.tuning.flag(super::tuning::manifest(), "keywordColoringEnabled"),
+            rainbow,
+            rainbow_base: if rainbow { super::rainbow::base(scene) } else { 0 },
             typography: scene.monet.typography,
             lines: &scene.lyrics.lines,
             lyric_px: layout.lyric_px,
@@ -842,11 +849,14 @@ impl Paint<'_> {
         if line.is_chorus {
             self.chorus(frame, &placed, width, measured.height(active) * scale);
         }
-        let mut word = color(theme.primary, 0.98);
-        if line.is_chorus {
+        let hue = self.ctx.rainbow.then(|| {
+            super::rainbow::PALETTE[(self.ctx.rainbow_base + visual.index) % super::rainbow::PALETTE.len()]
+        });
+        let mut word = color(hue.unwrap_or(theme.primary), 0.98);
+        if line.is_chorus && hue.is_none() {
             word = ink::mix(word, color(theme.accent, 1.0), 0.48);
         }
-        let base = color(theme.primary, visual.base);
+        let base = color(hue.unwrap_or(theme.primary), visual.base);
         let line_height = measured.line_height * scale;
         let px = self.ctx.lyric_px * scale;
         let content_bottom =

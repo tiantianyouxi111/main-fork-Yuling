@@ -6,6 +6,7 @@ mod long_note;
 mod motion;
 mod poster;
 mod preparation;
+mod rainbow;
 mod rail;
 mod rail_gpu;
 pub use rail_gpu::{FilteredMask, MaskFilter, Pass as RailPass};

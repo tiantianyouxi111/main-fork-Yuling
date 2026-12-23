@@ -148,6 +148,7 @@ impl HasDisplayHandle for Window {
 pub struct MonetOptions {
     pub font_scale: f32,
     pub keyword_coloring: bool,
+    pub rainbow_lyrics: bool,
     pub show_description: bool,
     pub square_portrait: bool,
     pub show_hanger: bool,
@@ -616,6 +617,7 @@ impl FoliaBridge {
             p.tuning.set_number(m, "portraitOffsetX", options.portrait_offset);
             for (key, value) in [
                 ("keywordColoringEnabled", options.keyword_coloring),
+                ("rainbowLyrics", options.rainbow_lyrics),
                 ("showDescription", options.show_description),
                 ("showPortraitDragHanger", options.show_hanger),
                 ("showAudioVisualization", options.show_spectrum),

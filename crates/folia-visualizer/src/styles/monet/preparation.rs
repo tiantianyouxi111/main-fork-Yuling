@@ -41,6 +41,8 @@ impl Job {
         let ctx = Ctx {
             theme: &theme,
             keywords: self.keywords,
+            rainbow: false,
+            rainbow_base: 0,
             typography: self.typography,
             lines: std::slice::from_ref(&self.line),
             lyric_px: self.lyric_px,
