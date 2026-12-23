@@ -3437,32 +3437,17 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
       if (this.activeSourceIndex <= 0 || this.activeSourceIndex >= this.sourceGroups.size()) {
          return -1;
       }
-
-      SourceGroup activeGroup = (SourceGroup)this.sourceGroups.get(this.activeSourceIndex);
-      if (activeGroup.prepCountdown || activeGroup.timeMs <= renderPositionMs) {
-         return -1;
+      // A held long note can legitimately finish after the next line's timestamp. Keep
+      // feeding the previous row until its own token duration has actually completed, so the
+      // final characters never freeze half-coloured when the active line rolls over.
+      int firstTrailing = Math.max(0, this.activeSourceIndex - KARAOKE_GLYPH_LIFT_TRAILING_SOURCE_WINDOW);
+      for(int sourceIndex = this.activeSourceIndex - 1; sourceIndex >= firstTrailing; --sourceIndex) {
+         if (this.isKaraokeSource(sourceIndex)
+               && this.resolveKaraokeSourceMotionEndMs(sourceIndex) > renderPositionMs) {
+            return sourceIndex;
+         }
       }
-
-      int previousIndex = this.activeSourceIndex - 1;
-      SourceGroup previousGroup = (SourceGroup)this.sourceGroups.get(previousIndex);
-      if (previousGroup.prepCountdown || previousGroup.timeMs < 0L || activeGroup.timeMs <= previousGroup.timeMs) {
-         return -1;
-      }
-
-      long advanceMs = this.resolveKaraokeScrollAdvanceMs(previousIndex, this.activeSourceIndex);
-      if (advanceMs <= 0L || renderPositionMs < activeGroup.timeMs - advanceMs) {
-         return -1;
-      }
-
-      if (!this.isKaraokeSource(previousIndex)) {
-         return -1;
-      }
-
-      TimedLine previousLine = previousIndex < this.timedLines.size() ? (TimedLine)this.timedLines.get(previousIndex) : null;
-      KaraokeTimeline mainTimeline = previousLine != null ? previousLine.karaokeTimeline : null;
-      KaraokeTimeline translationTimeline = previousIndex < this.timedTranslationTimelines.size() ? (KaraokeTimeline)this.timedTranslationTimelines.get(previousIndex) : null;
-      long motionEndMs = Math.max(this.resolveKaraokeTimelineMotionEndMs(mainTimeline), this.resolveKaraokeTimelineMotionEndMs(translationTimeline));
-      return motionEndMs > renderPositionMs ? previousIndex : -1;
+      return -1;
    }
 
    private void clampTerminalEnd(@Nullable KaraokeTimeline timeline, long nextStartMs) {
@@ -5292,10 +5277,16 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
          // Waiting lines after the one being sung use the opposite of the active line's
          // unscanned suffix colour: white on the dark stage, sky-blue on the light paper.
          boolean waitingRow = rainbowOn && holder.sourceIndex > this.visualSourceIndex;
+         // A held final note can keep sweeping after the next line takes the centre. Keep the
+         // outgoing row's rainbow palette alive until its real motion end instead of wiping
+         // the last characters back to plain ink at the scroll handoff.
+         boolean trailingRainbow = rainbowOn && !active && holder.sourceIndex < this.visualSourceIndex
+               && this.resolveKaraokeSourceMotionEndMs(holder.sourceIndex) > renderPositionMs;
+         boolean rainbowRow = active || trailingRainbow;
          if (holder.translation) {
             // The active translation follows the main line's hue: one shared hue per line in
             // line mode, and the same per-character hues as the main lyric in per-char mode.
-            int rainbowStart = active && rainbowOn
+            int rainbowStart = rainbowRow && rainbowOn
                   ? this.monetRowRainbowStart(holder.sourceIndex, holder.lineCodePointStart, true)
                   : -1;
             int[] rainbowPaletteIndices = rainbowStart >= 0 && this.monetRainbowPerChar
@@ -5309,9 +5300,8 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
             long activeTranslationHdrColor = useHdrHighlight ? this.hdrHighlightTextColor(translationAlpha, hdrProgress, this.hdrWhiteRatio) : 0L;
             holder.row.setRowVisualState(active, translationColor, translationColor, activeTranslationHdrColor, useHdrHighlight && hdrProgress > 0.001F, blurRadiusPx);
          } else {
-            // Only the active line carries rainbow hues; waiting/passed lines use the plain
-            // waiting ink (white on dark, black on light) instead of full-colour lyrics.
-            boolean rainbowRow = active && rainbowOn;
+            // Only the active/trailing line carries rainbow hues; waiting/passed lines use the
+            // plain waiting ink (white on dark, black on light) instead of full-colour lyrics.
             int rainbowStart = rainbowRow ? this.monetRowRainbowStart(holder.sourceIndex, holder.lineCodePointStart, false) : -1;
             holder.row.setRowRainbow(rainbowStart >= 0 ? this.monetRainbowPalette : null, rainbowStart, this.monetRainbowPerChar);
             int rowMainColor = waitingRow ? this.monetRainbowWaitingRowColor() : (active ? activeMainColor : inactiveMainColor);
@@ -5505,12 +5495,14 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
    private void refreshActiveKaraokeHighlight(long renderPositionMs) {
       this.refreshKaraokeHighlightForSource(this.activeSourceIndex, renderPositionMs);
       int finishingSourceIndex = this.resolveFinishingKaraokeSourceIndex(renderPositionMs);
-      if (finishingSourceIndex >= 0 && finishingSourceIndex != this.activeSourceIndex) {
-         this.refreshKaraokeHighlightForSource(
-               finishingSourceIndex,
-               this.resolveFinishingKaraokeRenderPositionMs(finishingSourceIndex, renderPositionMs),
-               renderPositionMs
-         );
+      int firstTrailing = Math.max(0, this.activeSourceIndex - KARAOKE_GLYPH_LIFT_TRAILING_SOURCE_WINDOW);
+      for(int sourceIndex = this.activeSourceIndex - 1; sourceIndex >= firstTrailing; --sourceIndex) {
+         if (this.isKaraokeSource(sourceIndex)
+               && this.resolveKaraokeSourceMotionEndMs(sourceIndex) > renderPositionMs) {
+            // Real playback time, never accelerated: a long note keeps its full recorded
+            // duration even while the following line has already started.
+            this.refreshKaraokeHighlightForSource(sourceIndex, renderPositionMs);
+         }
       }
 
       this.refreshCollapsedKaraokeSpanHighlights(renderPositionMs, finishingSourceIndex);
@@ -5601,31 +5593,6 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
             }
          }
       }
-   }
-
-   private long resolveFinishingKaraokeRenderPositionMs(int finishingSourceIndex, long renderPositionMs) {
-      int nextSourceIndex = finishingSourceIndex + 1;
-      if (nextSourceIndex != this.activeSourceIndex || nextSourceIndex >= this.sourceGroups.size()) {
-         return renderPositionMs;
-      }
-
-      SourceGroup nextGroup = (SourceGroup)this.sourceGroups.get(nextSourceIndex);
-      long advanceMs = this.resolveKaraokeScrollAdvanceMs(finishingSourceIndex, nextSourceIndex);
-      if (advanceMs <= 0L || nextGroup.timeMs <= 0L) {
-         return renderPositionMs;
-      }
-
-      TimedLine finishingLine = finishingSourceIndex < this.timedLines.size() ? (TimedLine)this.timedLines.get(finishingSourceIndex) : null;
-      KaraokeTimeline mainTimeline = finishingLine != null ? finishingLine.karaokeTimeline : null;
-      KaraokeTimeline translationTimeline = finishingSourceIndex < this.timedTranslationTimelines.size() ? (KaraokeTimeline)this.timedTranslationTimelines.get(finishingSourceIndex) : null;
-      long motionEndMs = Math.max(this.resolveKaraokeTimelineMotionEndMs(mainTimeline), this.resolveKaraokeTimelineMotionEndMs(translationTimeline));
-      if (motionEndMs <= renderPositionMs || motionEndMs <= nextGroup.timeMs) {
-         return renderPositionMs;
-      }
-
-      long handoffStartMs = nextGroup.timeMs - advanceMs;
-      float handoffProgress = this.clampAlpha((float)(renderPositionMs - handoffStartMs) / (float)Math.max(1L, advanceMs));
-      return Math.max(renderPositionMs, renderPositionMs + (long)Math.round((float)(motionEndMs - renderPositionMs) * handoffProgress));
    }
 
    private void applyKaraokeTimelineToRows(int firstRowIndex, int rowCount, boolean translation, @NonNull KaraokeTimeline timeline, long highlightPositionMs, long liftPositionMs, int revealedColor, int pendingColor, boolean useHdrHighlight, long revealedHdrColor, long pendingHdrColor) {
@@ -6213,23 +6180,8 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
 
    @Nullable
    private CollapsedKaraokeSpan resolveCollapsedKaraokeSpan(int timestampSourceIndex, long positionMs) {
-      CollapsedKaraokeSpan activeSpan = this.resolveCollapsedKaraokeSpanFromAnchor(this.activeSourceIndex, timestampSourceIndex, positionMs);
-      if (activeSpan != null && positionMs < activeSpan.endTimeMs) {
-         return activeSpan;
-      }
-
-      for(int skippedCount = KARAOKE_SCROLL_COLLAPSE_MAX_SKIPPED_SOURCES; skippedCount >= 1; --skippedCount) {
-         int firstAnchor = Math.max(0, timestampSourceIndex - skippedCount);
-         int lastAnchor = Math.min(timestampSourceIndex, this.sourceGroups.size() - skippedCount - 2);
-
-         for(int anchorIndex = firstAnchor; anchorIndex <= lastAnchor; ++anchorIndex) {
-            CollapsedKaraokeSpan span = this.resolveCollapsedKaraokeSpanFromAnchor(anchorIndex, timestampSourceIndex, positionMs);
-            if (span != null && positionMs < span.endTimeMs) {
-               return span;
-            }
-         }
-      }
-
+      // Monet must show every lyric line: folding two fast lines into a scroll transition
+      // silently skipped their colour sweep. Keep the active index strictly timestamp-driven.
       return null;
    }
 
@@ -8822,9 +8774,9 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
                   if (nextStartMs > tokenStartMs) {
                      durationMs = Math.min(durationMs, nextStartMs - tokenStartMs);
                   }
-               } else if (timeline.terminalEndMs > tokenStartMs) {
-                  durationMs = Math.min(durationMs, timeline.terminalEndMs - tokenStartMs);
                }
+               // The last word keeps its own end time even when it rings past the next
+               // line's start; terminalEndMs is only a fallback for untimed last words.
                return Math.max(1L, durationMs);
             }
          }

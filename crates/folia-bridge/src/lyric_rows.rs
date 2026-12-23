@@ -76,12 +76,14 @@ pub(crate) fn cover(text: &str, line_start: f64, line_end: f64, words: &[(String
         }
     }
     let last_word_end = words.last().map_or(line_end, |(_, _, end)| *end);
+    let last_covered_end_ms = end_times.iter().copied().max();
+    let word_end_ms = last_covered_end_ms.unwrap_or_else(|| ms(last_word_end));
     Rows {
         times,
         ends,
         end_times,
-        word_end_ms: ms(last_word_end),
-        line_end_ms: ms(line_end.max(last_word_end)),
+        word_end_ms,
+        line_end_ms: ms(line_end.max(last_word_end)).max(word_end_ms),
     }
 }
 
@@ -176,6 +178,17 @@ mod tests {
         let words = vec![("爱".to_owned(), 2.0, 5.5)];
         let rows = cover(text, 2.0, 5.5, &words);
         assert_eq!(rows.end_times, vec![5500]);
+    }
+
+    /// 尾词长音超过句末/下一句起点时，桥接层也要保住真实结束时刻，不能被句末时间截短。
+    #[test]
+    fn keeps_terminal_long_note_past_line_end() {
+        let text = "爱";
+        let words = vec![("爱".to_owned(), 2.0, 4.5)];
+        let rows = cover(text, 2.0, 3.0, &words);
+        assert_eq!(rows.end_times, vec![4500]);
+        assert_eq!(rows.word_end_ms, 4500);
+        assert!(rows.line_end_ms >= 4500);
     }
 
     /// 空句不能崩，也不能返回垃圾区间。

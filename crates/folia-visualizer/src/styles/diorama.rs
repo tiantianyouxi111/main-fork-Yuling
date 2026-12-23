@@ -30,11 +30,8 @@ const SAFE_FRAME: f32 = 0.92;
 const SWAY_AMP: f32 = 0.4;
 const LIFT_AMP: f32 = 0.4;
 const DIST_AMP: f32 = 0.5;
-const TEXT_OFFSET_R: f32 = 1.8;
-const TEXT_OFFSET_U: f32 = 1.2;
-const TEXT_ROLL: f32 = 0.2;
-const TEXT_LOOK: f32 = 1.1;
-const LINE_FONT_SIZE: f32 = 0.62;
+const TEXT_ROLL: f32 = 0.0;
+const LINE_FONT_SIZE: f32 = 0.66;
 const MIN_FIT_SCALE: f32 = 0.10;
 const TARGET_FRAME_WIDTH_FRACTION: f32 = 0.68;
 const FOG_NEAR: f32 = 12.0;
@@ -104,7 +101,6 @@ struct Placement {
     offset_u: f32,
     scale: f32,
     roll: f32,
-    look_r: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -116,12 +112,18 @@ struct Shot {
 
 #[derive(Clone, Copy)]
 struct CloudPoint {
-    r: f32,
-    u: f32,
-    d: f32,
+    /// Formation centre in normalised camera-frustum coordinates, with camera-space depth.
+    nx: f32,
+    ny: f32,
+    depth: f32,
+    /// Local lattice offset from the formation centre, in world units.
+    lx: f32,
+    ly: f32,
+    lz: f32,
     slot: u8,
     size: f32,
     phase: f32,
+    spin: f32,
 }
 
 #[derive(Default)]
@@ -353,7 +355,7 @@ impl Cache {
         line: &Line,
         from_byte: usize,
         px: f32,
-        scene: &Scene<'_>,
+        _scene: &Scene<'_>,
     ) -> Option<&Raster> {
         let bucket = rainbow_bucket(px);
         let px_key = bucket.to_bits();
@@ -457,12 +459,12 @@ fn placement(index: usize, base: u64) -> Placement {
     let bf = base as f32;
     let wander_r = (jf * 0.47 + bf * 0.019).sin() * 0.7 + jitter_r;
     let wander_u = (jf * 0.29 + bf * 0.027 + 0.9).sin() * 0.7 + jitter_u;
+    let _ = (wander_r, wander_u, jitter_r, jitter_u);
     Placement {
-        offset_r: wander_r * TEXT_OFFSET_R,
-        offset_u: wander_u * TEXT_OFFSET_U,
-        scale: 0.82 + seeded_unit(base.wrapping_add(i * 11 + 5)) * 0.46,
-        roll: (seeded_unit(base.wrapping_add(i * 11 + 6)) - 0.5) * 2.0 * TEXT_ROLL,
-        look_r: (seeded_unit(base.wrapping_add(i * 11 + 8)) - 0.5) * 2.0 * TEXT_LOOK,
+        offset_r: 0.0,
+        offset_u: 0.0,
+        scale: 0.94 + seeded_unit(base.wrapping_add(i * 11 + 5)) * 0.14,
+        roll: TEXT_ROLL,
     }
 }
 
@@ -492,11 +494,6 @@ fn ease_in_out(t: f32) -> f32 {
     if t < 0.5 { 2.0 * t * t } else { 1.0 - (-2.0 * t + 2.0).powi(2) / 2.0 }
 }
 
-fn smoothstep(t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
 fn shot_offset(index: usize, base: u64, progress: f32, hero: f32, lift: f32, move_scale: f32) -> Shot {
     let e = ease_in_out(progress);
     let dir = if seeded_unit(base.wrapping_add(index as u64 * 31 + 5)) > 0.5 { 1.0 } else { -1.0 };
@@ -517,287 +514,211 @@ fn shot_offset(index: usize, base: u64, progress: f32, hero: f32, lift: f32, mov
             (0.0, lift + 0.55 * arc, hero * (1.15 - 0.25 * arc))
         }
     };
+    // Keep the hero composition locked: only a gentle camera float remains so the mirror
+    // formations stay distributed around the horizontal lyric instead of sliding off-frame.
     Shot {
-        right: right * move_scale,
-        up: lift + (up - lift) * move_scale,
-        back: hero + (back - hero) * move_scale,
+        right: right * move_scale * 0.22,
+        up: lift + (up - lift) * move_scale * 0.34,
+        back: hero + (back - hero) * move_scale * 0.20,
     }
 }
 
 #[derive(Clone, Copy)]
 enum CloudShape {
     Box,
-    Sphere,
-    Cone,
+    Cylinder,
     Torus,
+    Sphere,
 }
 
 #[derive(Clone, Copy)]
 struct CloudSpec {
     shape: CloudShape,
-    r: f32,
-    u: f32,
-    d: f32,
+    nx: f32,
+    ny: f32,
+    depth: f32,
     scale: f32,
     stretch: f32,
     slot: u8,
+    spin: f32,
 }
 
-fn cloud_spec(shape: CloudShape, r: f32, u: f32, d: f32, scale: f32, stretch: f32, slot: u8) -> CloudSpec {
-    CloudSpec { shape, r, u, d, scale, stretch, slot }
+fn cloud_spec(
+    shape: CloudShape,
+    nx: f32,
+    ny: f32,
+    depth: f32,
+    scale: f32,
+    stretch: f32,
+    slot: u8,
+    spin: f32,
+) -> CloudSpec {
+    CloudSpec { shape, nx, ny, depth, scale, stretch, slot, spin }
 }
 
-/// Mirror of the original `buildFormation` shot families: gate pillars for a push-in, a balanced
-/// reveal for a pull-back, an orbit of beads, a receding colonnade, overhead arch, and totems.
+/// Screen-balanced point-cloud field modelled on the original diorama still: tall cage
+/// pillars and cylinders above and below a horizontal lyric, a small ring and flat grids
+/// scattered toward the sides. The previous implementation put orbit rings at world-space
+/// radius 4-6, which projected almost every formation outside the landscape viewport and
+/// left only a few stray dots near the frame edges.
 fn cloud_specs(index: usize, base: u64) -> Vec<CloudSpec> {
-    let salt = base.wrapping_add(index as u64 * 97);
-    let rnd = |k: u64| seeded_unit(salt.wrapping_add(k));
-    let mut specs = Vec::with_capacity(8);
-    match shot_kind(index, base) {
-        ShotKind::PushIn => {
-            let gate = 4.3 + rnd(1) * 0.5;
-            for (idx, side) in [-1.0f32, 1.0].into_iter().enumerate() {
-                let k = idx as u64;
-                specs.push(cloud_spec(
-                    CloudShape::Box,
-                    side * gate,
-                    -0.6,
-                    0.5 + rnd(k) * 0.5,
-                    0.55 + rnd(2 + k) * 0.2,
-                    2.8 + rnd(6 + k) * 0.8,
-                    k as u8,
-                ));
-                specs.push(cloud_spec(
-                    CloudShape::Box,
-                    side * (gate + 1.6),
-                    0.6,
-                    4.5 + rnd(3 + k) * 2.0,
-                    0.7 + rnd(4 + k) * 0.3,
-                    3.4,
-                    1 - k as u8,
-                ));
-            }
-        }
-        ShotKind::PullBack => {
-            for side in [-1.0f32, 1.0] {
-                specs.push(cloud_spec(
-                    CloudShape::Sphere,
-                    side * (5.8 + rnd(9) * 0.5),
-                    1.25,
-                    6.8 + rnd(11),
-                    1.25 + rnd(12) * 0.25,
-                    1.0,
-                    if side < 0.0 { 0 } else { 1 },
-                ));
-            }
-            for j in 0..2u64 {
-                let shape = if j == 0 { CloudShape::Box } else { CloudShape::Cone };
-                let jf = j as f32;
-                for side in [-1.0f32, 1.0] {
-                    specs.push(cloud_spec(
-                        shape,
-                        side * (4.4 + jf * 1.15),
-                        -1.4 + jf * 2.2,
-                        2.2 + jf * 2.1,
-                        0.58 + rnd(j * 4) * 0.18,
-                        if j == 0 { 1.5 } else { 1.0 },
-                        if j == 0 { 1 } else { 0 },
-                    ));
-                }
-            }
-        }
-        ShotKind::Orbit => {
-            let count = 6u64;
-            let radius = 4.4 + rnd(1) * 0.6;
-            for j in 0..count {
-                let a = j as f32 / count as f32 * TAU + rnd(2) * 0.6;
-                let shape = if j == 0 { CloudShape::Torus } else { CloudShape::Sphere };
-                specs.push(cloud_spec(
-                    shape,
-                    a.cos() * radius,
-                    a.sin() * radius,
-                    0.6 + rnd(10 + j) * 1.4,
-                    0.42 + rnd(20 + j) * 0.32,
-                    1.0,
-                    (j % 2) as u8,
-                ));
-            }
-        }
-        ShotKind::Track => {
-            for si in 0..2u64 {
-                let side = if si == 0 { -1.0f32 } else { 1.0 };
-                for j in 0..3u64 {
-                    specs.push(cloud_spec(
-                        CloudShape::Box,
-                        side * (4.2 + rnd(si * 5 + j) * 0.4),
-                        -0.4 + (rnd(si * 7 + j) - 0.5) * 0.6,
-                        0.5 + j as f32 * 2.4,
-                        0.5 + rnd(si * 3 + j) * 0.15,
-                        2.6 + rnd(si + j) * 0.6,
-                        ((si + j) % 2) as u8,
-                    ));
-                }
-            }
-        }
-        ShotKind::Crane => {
-            let count = 5u64;
-            let radius = 3.6 + rnd(1) * 0.5;
-            for j in 0..count {
-                let a = PI * (0.15 + 0.7 * j as f32 / (count - 1) as f32);
-                specs.push(cloud_spec(
-                    CloudShape::Box,
-                    a.cos() * radius,
-                    a.sin().abs() * radius + 1.2,
-                    0.6 + rnd(30 + j) * 0.8,
-                    0.45 + rnd(40 + j) * 0.25,
-                    1.4,
-                    (j % 2) as u8,
-                ));
-            }
-        }
-        ShotKind::Swell => {
-            let lat = 4.2 + rnd(2) * 0.5;
-            for j in 0..2u64 {
-                let jf = j as f32;
-                for side in [-1.0f32, 1.0] {
-                    specs.push(cloud_spec(
-                        CloudShape::Box,
-                        side * lat,
-                        -1.5 + jf * 2.1,
-                        1.0 + jf * 1.2,
-                        0.48 - jf * 0.06,
-                        1.45,
-                        (j % 2) as u8,
-                    ));
-                }
-            }
-            for side in [-1.0f32, 1.0] {
-                specs.push(cloud_spec(CloudShape::Sphere, side * lat, 2.65, 3.4, 0.5, 1.0, 0));
-            }
-        }
-    }
-    // A clear belt around the lyric row, same intent as the original `enforceTextClearance`.
-    for (i, spec) in specs.iter_mut().enumerate() {
-        let radius = spec.scale * spec.stretch.max(0.55) * 1.1;
-        if spec.r.abs() - radius < 5.2 && spec.u.abs() - radius < 1.4 {
-            let side = if spec.r == 0.0 { if i % 2 == 0 { 1.0 } else { -1.0 } } else { spec.r.signum() };
-            spec.r = side * (5.2 + radius + 0.35);
-        }
-        let distance = spec.r.hypot(spec.u);
-        let minimum = 2.8 + radius;
-        if distance < minimum {
-            let angle = if distance > 0.001 { spec.u.atan2(spec.r) } else { if i % 2 == 0 { 0.5 } else { -0.5 } };
-            spec.r = angle.cos() * minimum;
-            spec.u = angle.sin() * minimum;
-        }
-    }
-    specs
+    let _ = index;
+    let salt = base.wrapping_add(0xd105_a3a7);
+    let mut n = 0u64;
+    let mut spec = |shape, nx: f32, ny: f32, depth: f32, scale: f32, stretch: f32, slot: u8, spin: f32| {
+        let k = salt.wrapping_add(n * 13 + 1);
+        n += 1;
+        cloud_spec(
+            shape,
+            nx + (seeded_unit(k) - 0.5) * 0.045,
+            ny + (seeded_unit(k + 5) - 0.5) * 0.045,
+            depth + (seeded_unit(k + 9) - 0.5) * 0.35,
+            scale * (0.93 + seeded_unit(k + 3) * 0.14),
+            stretch,
+            slot,
+            spin,
+        )
+    };
+    vec![
+        // Upper arc: tall cylinder pairs and cage pillars.
+        spec(CloudShape::Cylinder, -0.64, 0.24, 7.8, 0.36, 2.35, 0, 0.55),
+        spec(CloudShape::Box, -0.43, 0.49, 7.4, 0.33, 1.75, 0, -0.6),
+        spec(CloudShape::Cylinder, -0.25, 0.42, 8.8, 0.29, 2.65, 0, 0.42),
+        spec(CloudShape::Cylinder, 0.04, 0.69, 8.2, 0.32, 2.55, 0, -0.48),
+        spec(CloudShape::Box, 0.48, 0.53, 7.0, 0.41, 1.95, 0, 0.45),
+        spec(CloudShape::Sphere, -0.08, 0.45, 9.1, 0.22, 1.0, 1, 0.28),
+        // Mid-height side formations.
+        spec(CloudShape::Box, 0.76, 0.14, 8.6, 0.35, 2.0, 1, -0.35),
+        spec(CloudShape::Torus, 0.43, 0.20, 7.6, 0.28, 1.0, 0, 0.8),
+        spec(CloudShape::Box, -0.91, -0.16, 9.6, 0.28, 1.85, 1, 0.35),
+        spec(CloudShape::Cylinder, 0.91, 0.02, 9.5, 0.28, 2.05, 0, -0.4),
+        spec(CloudShape::Cylinder, -0.34, -0.20, 6.1, 0.17, 2.0, 0, 0.65),
+        // Lower arc: flat grids, small cylinders and the largest corner slab.
+        spec(CloudShape::Box, -0.76, -0.57, 7.6, 0.43, 0.68, 0, 0.25),
+        spec(CloudShape::Cylinder, -0.18, -0.62, 7.2, 0.24, 1.85, 0, -0.42),
+        spec(CloudShape::Cylinder, 0.18, -0.44, 8.7, 0.22, 2.15, 0, 0.45),
+        spec(CloudShape::Box, 0.73, -0.51, 6.9, 0.45, 0.72, 0, -0.3),
+    ]
 }
 
-fn build_cloud(index: usize, base: u64, place: Placement) -> Vec<CloudPoint> {
-    let specs = cloud_specs(index, base);
-    let mut points = Vec::with_capacity(specs.len() * 12);
-    let salt = base.wrapping_add(index as u64 * 131);
+fn build_cloud(_index: usize, base: u64, _place: Placement) -> Vec<CloudPoint> {
+    let specs = cloud_specs(0, base);
+    let mut points = Vec::with_capacity(specs.len() * 220);
+    let salt = base.wrapping_add(0x51f1_7e5d);
     let mut counter = 0u64;
-    let mut push = |points: &mut Vec<CloudPoint>, lr: f32, lu: f32, ld: f32, slot: u8, scale: f32| {
-        let k = salt.wrapping_add(counter * 17 + 3);
-        counter += 1;
-        let size = (0.72 + seeded_unit(k) * 0.55) * scale;
-        points.push(CloudPoint {
-            r: place.offset_r + lr,
-            u: place.offset_u + lu,
-            d: (ld + 0.6).max(0.25),
-            slot: slot % 3,
-            size,
-            phase: seeded_unit(k.wrapping_add(7)) * TAU,
-        });
-    };
     for spec in specs {
-        let s = spec.scale;
+        let phase = seeded_unit(salt.wrapping_add(spec.nx.to_bits() as u64 + spec.ny.to_bits() as u64)) * TAU;
+        let spin = spec.spin * 0.34;
+        let mut push = |lx: f32, ly: f32, lz: f32, accent: bool| {
+            let k = salt.wrapping_add(counter * 29 + 7);
+            counter += 1;
+            let size = 0.74 + seeded_unit(k) * 0.52;
+            points.push(CloudPoint {
+                nx: spec.nx,
+                ny: spec.ny,
+                depth: spec.depth,
+                lx,
+                ly,
+                lz,
+                slot: if accent { 1 - spec.slot } else { spec.slot },
+                size,
+                phase,
+                spin,
+            });
+        };
+        let scale = spec.scale;
         match spec.shape {
-            CloudShape::Sphere => {
-                let n = 40;
-                for i in 0..n {
-                    let k = i as f32;
-                    let y = 1.0 - 2.0 * (k + 0.5) / n as f32;
-                    let radial = (1.0 - y * y).max(0.0).sqrt();
-                    let a = k * 2.399_963 + s;
-                    push(&mut points, spec.r + radial * a.cos() * s, spec.u + y * s * spec.stretch, spec.d + radial * a.sin() * s, spec.slot, 1.0);
+            CloudShape::Box => {
+                let nx = 6usize;
+                let ny = (6.0 * spec.stretch).round().clamp(3.0, 12.0) as usize;
+                let nz = 6usize;
+                let hx = scale * 0.5;
+                let hy = scale * 0.5 * spec.stretch;
+                let hz = scale * 0.5;
+                for ix in 0..=nx {
+                    let fx = ix as f32 / nx as f32 * 2.0 - 1.0;
+                    for iy in 0..=ny {
+                        let fy = iy as f32 / ny as f32 * 2.0 - 1.0;
+                        for iz in 0..=nz {
+                            if ix > 0 && ix < nx && iy > 0 && iy < ny && iz > 0 && iz < nz {
+                                continue;
+                            }
+                            let accent = (iz == 0 && ix % 2 == 0)
+                                || (ix == nx && iy == 0)
+                                || (iz == nz && iy == ny && ix % 2 == 1);
+                            push(fx * hx, fy * hy, (iz as f32 / nz as f32 * 2.0 - 1.0) * hz, accent);
+                        }
+                    }
+                }
+            }
+            CloudShape::Cylinder => {
+                let around = 16usize;
+                let levels = (4.0 * spec.stretch).round().clamp(4.0, 12.0) as usize;
+                let radius = scale * 0.5;
+                let half_h = scale * 0.5 * spec.stretch;
+                for level in 0..=levels {
+                    let fy = level as f32 / levels as f32 * 2.0 - 1.0;
+                    for ring in 0..around {
+                        let a = ring as f32 / around as f32 * TAU;
+                        let accent = (level == 0 && ring % 2 == 0)
+                            || (ring % 4 == 0 && level % 3 == 0);
+                        push(a.cos() * radius, fy * half_h, a.sin() * radius, accent);
+                    }
+                }
+                for cap in [-1.0f32, 1.0] {
+                    for inner in 1..=2usize {
+                        let rr = radius * inner as f32 / 3.0;
+                        let count = 10usize;
+                        for ring in 0..count {
+                            let a = (ring as f32 + 0.5) / count as f32 * TAU;
+                            push(
+                                a.cos() * rr,
+                                cap * half_h,
+                                a.sin() * rr,
+                                inner == 2 && ring % 3 == 0,
+                            );
+                        }
+                    }
                 }
             }
             CloudShape::Torus => {
-                let n = 36;
-                let tube = s * 0.20;
-                for i in 0..n {
-                    let a = i as f32 / n as f32 * TAU;
-                    let b = a * 2.0;
-                    let ring = s + tube * b.cos();
-                    push(&mut points, spec.r + ring * a.cos(), spec.u + tube * b.sin(), spec.d + ring * a.sin(), spec.slot, 1.2);
-                }
-            }
-            CloudShape::Box => {
-                let hx = s * 0.5;
-                let hy = s * 0.5 * spec.stretch;
-                let hz = s * 0.5;
-                let corners = [
-                    (-1.0, -1.0, -1.0), (1.0, -1.0, -1.0), (1.0, 1.0, -1.0), (-1.0, 1.0, -1.0),
-                    (-1.0, -1.0, 1.0), (1.0, -1.0, 1.0), (1.0, 1.0, 1.0), (-1.0, 1.0, 1.0),
-                ];
-                for c in corners {
-                    push(&mut points, spec.r + c.0 * hx, spec.u + c.1 * hy, spec.d + c.2 * hz, spec.slot, 0.9);
-                }
-                // Intermediate points along every box edge make a pillar read as a point lattice
-                // instead of eight isolated corners.
-                for (a, b) in [
-                    (0, 1), (1, 2), (2, 3), (3, 0),
-                    (4, 5), (5, 6), (6, 7), (7, 4),
-                    (0, 4), (1, 5), (2, 6), (3, 7),
-                ] {
-                    let ca = corners[a];
-                    let cb = corners[b];
-                    for t in [0.25f32, 0.5, 0.75] {
-                        let mix = |p: f32, q: f32| p + (q - p) * t;
+                let major = scale * 0.54;
+                let tube = scale * 0.11;
+                let around = 14usize;
+                let section = 6usize;
+                for i in 0..around {
+                    let a = i as f32 / around as f32 * TAU;
+                    for j in 0..section {
+                        let b = j as f32 / section as f32 * TAU;
+                        let ring = major + tube * b.cos();
                         push(
-                            &mut points,
-                            spec.r + mix(ca.0, cb.0) * hx,
-                            spec.u + mix(ca.1, cb.1) * hy,
-                            spec.d + mix(ca.2, cb.2) * hz,
-                            spec.slot,
-                            0.82,
+                            ring * a.cos(),
+                            tube * b.sin(),
+                            ring * a.sin(),
+                            i % 4 == 0 && j % 2 == 0,
                         );
                     }
                 }
             }
-            CloudShape::Cone => {
-                let n = 36;
-                for i in 0..n {
-                    let frac = i as f32 / (n - 1) as f32;
-                    let a = i as f32 * 2.2 + s;
-                    let radius = s * 0.55 * (1.0 - frac * 0.76);
+            CloudShape::Sphere => {
+                let count = 78usize;
+                let radius = scale * 0.5 * spec.stretch;
+                for i in 0..count {
+                    let k = i as f32;
+                    let y = 1.0 - 2.0 * (k + 0.5) / count as f32;
+                    let radial = (1.0 - y * y).max(0.0).sqrt();
+                    let a = k * 2.399_963 + scale;
                     push(
-                        &mut points,
-                        spec.r + a.cos() * radius,
-                        spec.u + (frac - 0.5) * s * 1.45 * spec.stretch,
-                        spec.d + a.sin() * radius,
-                        spec.slot,
-                        0.9,
+                        radial * a.cos() * radius,
+                        y * radius,
+                        radial * a.sin() * radius,
+                        i % 6 == 0,
                     );
                 }
             }
         }
     }
     points
-}
-
-
-
-fn resolve_truck(word_progress: f32, track_width: f32, visible_half: f32) -> f32 {
-    if track_width <= 0.0 {
-        return 0.0;
-    }
-    let word_offset = (word_progress.clamp(0.0, 1.0) - 0.5) * track_width;
-    let allowed = (visible_half - track_width / 2.0).abs().max(0.001);
-    allowed * (word_offset / allowed).tanh()
 }
 
 fn char_timings(line: &Line) -> Vec<(f64, f64)> {
@@ -894,7 +815,6 @@ struct View<'a> {
     line: &'a Line,
     index: usize,
     offset: i32,
-    station: Station,
     roll: f32,
     depth: f32,
     screen: Point,
@@ -966,20 +886,8 @@ pub fn draw(scene: &Scene<'_>, cache: &mut Cache, frame: &mut Frame, size: Size)
     let font_world_base = LINE_FONT_SIZE * scene.font_scale.clamp(0.55, 1.7);
     let font_at_hero = font_world_base * focal / hero;
     let fit = ((TARGET_FRAME_WIDTH_FRACTION * size.width) / (units * font_at_hero).max(1.0)).clamp(MIN_FIT_SCALE, 1.28);
-    let focus_font_world = font_world_base * fit * focus_place.scale.sqrt();
-    let focus_width_world = units * focus_font_world;
-    let aspect = size.width / size.height;
-    let visible_half = hero * (FOV_Y * 0.5).tan() * aspect * SAFE_FRAME;
-    let truck = resolve_truck(progress, focus_width_world, visible_half) * hold * 0.55;
-    let mut base = base_frame.local(focus_place.offset_r + truck, focus_place.offset_u, 0.0);
-
-    if active_idx.is_some() && focus > 0 && scene.time - focus_line.start < 0.55 {
-        let prev = path[focus - 1];
-        let prev_place = placement(focus - 1, seed);
-        let prev_base = prev.local(prev_place.offset_r, prev_place.offset_u, 0.0);
-        let blend = smoothstep(((scene.time - focus_line.start) / 0.55) as f32);
-        base = prev_base.mul(1.0 - blend).add(base.mul(blend));
-    }
+    let _ = fit;
+    let base = base_frame.local(focus_place.offset_r, focus_place.offset_u, 0.0);
 
     let (move_scale, drift_scale) = match scene.theme.intensity {
         folia_core::AnimationIntensity::Calm => (0.6, 0.4),
@@ -992,7 +900,10 @@ pub fn draw(scene: &Scene<'_>, cache: &mut Cache, frame: &mut Frame, size: Size)
     let drift_x = (time * 0.23 + phase).sin() * SWAY_AMP * drift_scale;
     let drift_y = (time * 0.19 + phase * 1.7).cos() * LIFT_AMP * 0.5 * drift_scale;
     let drift_back = (time * 0.14 + phase * 0.6).sin() * DIST_AMP * 0.5 * drift_scale;
-    let target = base.add(base_frame.right.mul(focus_place.look_r * 0.42)).add(base_frame.up.mul(0.04));
+    // Keep the hero line slightly below the optical centre (about 58% down, matching the
+    // original diorama framing) by aiming the camera just above the lyric baseline.
+    let focus_lift = size.height * 0.055 * hero / focal;
+    let target = base.add(base_frame.up.mul(focus_lift));
     let cam_pos = base
         .add(base_frame.right.mul(shot.right + drift_x))
         .add(base_frame.up.mul(shot.up + drift_y))
@@ -1040,7 +951,6 @@ pub fn draw(scene: &Scene<'_>, cache: &mut Cache, frame: &mut Frame, size: Size)
             line,
             index,
             offset,
-            station,
             roll: place.roll,
             depth,
             screen,
@@ -1052,15 +962,12 @@ pub fn draw(scene: &Scene<'_>, cache: &mut Cache, frame: &mut Frame, size: Size)
     }
     views.sort_by(|a, b| b.depth.partial_cmp(&a.depth).unwrap_or(std::cmp::Ordering::Equal));
 
-    // Point-cloud formations sit behind the lyric planes. One path per colour layer and view keeps
-    // draw calls bounded even though each cloud contains dozens of points.
-    for view in &views {
-        let fog = ((FOG_FAR - view.depth) / (FOG_FAR - FOG_NEAR)).clamp(0.0, 1.0);
-        let base = if view.active { 0.86 } else { (0.66 * view.opacity.sqrt()).clamp(0.0, 0.54) };
-        let clouds = cache.cloud(view.index, seed);
-        let stride = if view.active { 1 } else { 2 };
-        draw_cloud_layer(frame, &camera, view.station, clouds, 0, time, energy, edge, base * fog, stride);
-        draw_cloud_layer(frame, &camera, view.station, clouds, 1, time, energy, glowc, base * fog * 0.92, stride);
+    // One dense ambient point-cloud field around the active lyric, behind every text plane.
+    // Each colour is a single Path; the lattice points are pre-built once per song seed.
+    {
+        let clouds = cache.cloud(0, seed);
+        draw_cloud_layer(frame, &camera, clouds, 0, time, energy, edge, 0.88);
+        draw_cloud_layer(frame, &camera, clouds, 1, time, energy, glowc, 0.94);
     }
     for view in &views {
         let rainbow_offset = line_rainbow_offsets.get(view.index).copied();
@@ -1128,7 +1035,7 @@ pub fn draw(scene: &Scene<'_>, cache: &mut Cache, frame: &mut Frame, size: Size)
         }
     }
     if let Some(view) = views.iter().find(|view| view.active) {
-        draw_translation(frame, view.line, size, scene, view.opacity, cache);
+        draw_translation(frame, view, size, scene, cache);
     } else if active_idx.is_none() {
         // Paused before the first line: no lyric block yet, keep the background quiet.
     }
@@ -1137,12 +1044,7 @@ pub fn draw(scene: &Scene<'_>, cache: &mut Cache, frame: &mut Frame, size: Size)
 
 fn push_dot(builder: &mut iced_widget::canvas::path::Builder, center: Point, radius: f32) {
     let r = radius.max(0.4);
-    let d = r * 0.92;
-    builder.move_to(Point::new(center.x, center.y - r));
-    builder.line_to(Point::new(center.x + d, center.y));
-    builder.line_to(Point::new(center.x, center.y + r));
-    builder.line_to(Point::new(center.x - d, center.y));
-    builder.close();
+    builder.rectangle(Point::new(center.x - r, center.y - r), Size::new(r * 2.0, r * 2.0));
 }
 
 fn draw_empty(frame: &mut Frame, size: Size, time: f32, dim: Rgb, edge: Rgb, glowc: Rgb) {
@@ -1203,34 +1105,42 @@ fn draw_motes(
 fn draw_cloud_layer(
     frame: &mut Frame,
     camera: &Camera,
-    station: Station,
     points: &[CloudPoint],
     slot: u8,
     time: f32,
     energy: f32,
     tint: Rgb,
     alpha: f32,
-    stride: usize,
 ) {
     if alpha <= 0.012 || points.is_empty() {
         return;
     }
     let mut drew = false;
+    let tan_half = (FOV_Y * 0.5).tan();
+    let aspect = camera.width / camera.height.max(1.0);
     let path = Path::new(|builder| {
-        for (i, point) in points.iter().enumerate() {
-            if point.slot != slot || (stride > 1 && !i.is_multiple_of(stride)) {
+        for point in points {
+            if point.slot != slot {
                 continue;
             }
-            let breath = 1.0 + energy * 0.045 + (time * 0.6 + point.phase).sin() * 0.02;
-            let r = point.r * breath;
-            let u = point.u * breath + (time * 0.32 + point.phase * 1.7).sin() * 0.045;
-            let world = station.local(r, u, point.d);
+            let angle = time * point.spin + point.phase;
+            let (sin, cos) = angle.sin_cos();
+            let lx = point.lx * cos - point.lz * sin;
+            let lz = point.lx * sin + point.lz * cos;
+            let centre_x = point.nx * point.depth * tan_half * aspect * SAFE_FRAME;
+            let centre_y = point.ny * point.depth * tan_half * SAFE_FRAME;
+            let bob = (time * 0.37 + point.phase).sin() * 0.018;
+            let world = camera
+                .pos
+                .add(camera.forward.mul(point.depth + lz))
+                .add(camera.right.mul(centre_x + lx))
+                .add(camera.up.mul(centre_y + point.ly + bob));
             let Some((screen, depth, scale)) = camera.project(world) else { continue };
             if depth <= 0.6 || depth >= FOG_FAR {
                 continue;
             }
-            let fog = ((FOG_FAR - depth) / (FOG_FAR - FOG_NEAR)).clamp(0.0, 1.0);
-            let radius = (point.size * 0.036 * scale).clamp(1.0, 3.6) * (0.65 + fog * 0.35);
+            let breath = 1.0 + energy * 0.08 + (time * 0.6 + point.phase).sin() * 0.025;
+            let radius = (point.size * 0.0105 * scale * breath).clamp(0.85, 2.6);
             push_dot(builder, screen, radius);
             drew = true;
         }
@@ -1449,14 +1359,14 @@ fn draw_active_text(
         }
     });
 }
-fn draw_translation(frame: &mut Frame, line: &Line, size: Size, scene: &Scene<'_>, opacity: f32, cache: &mut Cache) {
-    let Some(translation) = line.translation.as_deref().filter(|text| !text.trim().is_empty()) else { return };
-    let font_px = (size.width * 0.022).clamp(13.0, 22.0);
-    let content = cache.translation(translation, font_px, size.width * 0.84);
+fn draw_translation(frame: &mut Frame, view: &View<'_>, size: Size, scene: &Scene<'_>, cache: &mut Cache) {
+    let Some(translation) = view.line.translation.as_deref().filter(|text| !text.trim().is_empty()) else { return };
+    let font_px = (size.width * 0.0145).clamp(13.0, 26.0);
+    let content = cache.translation(translation, font_px, size.width * 0.78);
     frame.fill_text(Text {
         content,
-        position: Point::new(size.width * 0.5, size.height - font_px * 2.0),
-        color: color(scene.theme.secondary.mix(scene.theme.primary, 0.35), 0.86 * opacity),
+        position: Point::new(view.screen.x, view.screen.y - view.font_px * 0.74),
+        color: color(scene.theme.secondary.mix(scene.theme.primary, 0.35), 0.86 * view.opacity),
         size: font_px.into(),
         font: crate::BOLD,
         align_x: Alignment::Center,
