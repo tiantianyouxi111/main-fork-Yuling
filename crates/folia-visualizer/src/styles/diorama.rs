@@ -137,6 +137,8 @@ pub struct Cache {
     translation: String,
     raster_key: Option<(usize, u64)>,
     rasters: Vec<RasterEntry>,
+    /// One-entry cache for the plain-colour unsung suffix raster of the active line.
+    suffix_raster: Option<(u64, u32, u32, Raster)>,
 }
 
 #[derive(Clone)]
@@ -263,6 +265,7 @@ impl Cache {
         let key = (count, seed);
         if self.raster_key != Some(key) {
             self.rasters.clear();
+            self.suffix_raster = None;
             self.raster_key = Some(key);
         }
     }
@@ -341,6 +344,36 @@ impl Cache {
             .iter()
             .find(|entry| entry.line_start == start && entry.px == px_key && entry.tint == tint_key)
             .map(|entry| &entry.raster)
+    }
+
+    /// Plain theme-ink raster of the unsung suffix (from `from_byte` to end), cached for the
+    /// current suffix length so per-character progress never re-shapes on every frame.
+    fn suffix_raster(
+        &mut self,
+        line: &Line,
+        from_byte: usize,
+        px: f32,
+        scene: &Scene<'_>,
+    ) -> Option<&Raster> {
+        let bucket = rainbow_bucket(px);
+        let px_key = bucket.to_bits();
+        let tint = scene.theme.primary;
+        let key = 0x4000_0000u32
+            | ((tint.r > 150) as u32) << 30
+            | (from_byte as u32 & 0x3FFF_FFFF);
+        let start = line.start.to_bits();
+        let hit = matches!(
+            &self.suffix_raster,
+            Some((held_start, held_px, held_key, _))
+                if *held_start == start && *held_px == px_key && *held_key == key
+        );
+        if !hit {
+            let suffix = line.text.get(from_byte..)?;
+            let color = iced_core::Color::from_rgb8(tint.r, tint.g, tint.b);
+            let raster = raster_line(suffix, bucket, color)?;
+            self.suffix_raster = Some((start, px_key, key, raster));
+        }
+        self.suffix_raster.as_ref().map(|entry| &entry.3)
     }
 
     fn timings(&mut self, line: &Line) -> &[(f64, f64)] {
@@ -894,7 +927,8 @@ pub fn draw(scene: &Scene<'_>, cache: &mut Cache, frame: &mut Frame, size: Size)
     }
 
     let seed = hash_seed(scene.seed);
-    let rainbow_base = if rainbow::enabled(scene) { Some(rainbow::base(scene)) } else { None };
+    let rainbow_enabled = rainbow::enabled(scene);
+    let rainbow_base = if rainbow_enabled { Some(rainbow::base(scene)) } else { None };
     let line_rainbow_offsets: Vec<usize> = match rainbow_base {
         Some(base) => {
             let mut offsets = Vec::with_capacity(lines.len());
@@ -1034,12 +1068,51 @@ pub fn draw(scene: &Scene<'_>, cache: &mut Cache, frame: &mut Frame, size: Size)
             let active_raster = rainbow_offset.and_then(|offset| {
                 cache.rainbow_raster(view.line, view.font_px, offset, scene).cloned()
             });
-            let timings = cache.timings(view.line);
-            draw_active_text(frame, view, scene, scene.time, timings, glowc, rainbow_offset, active_raster.as_ref());
+            let timings = cache.timings(view.line).to_vec();
+            let mut first_unsung: Option<(usize, usize)> = None;
+            if rainbow_offset.is_some() {
+                for (idx, (byte, ch)) in view.line.text.char_indices().enumerate() {
+                    if ch.is_whitespace() {
+                        continue;
+                    }
+                    let (_, end) = timings
+                        .get(idx)
+                        .copied()
+                        .unwrap_or((view.line.start, view.line.end));
+                    if scene.time >= end {
+                        continue;
+                    }
+                    first_unsung = Some((idx, byte));
+                    break;
+                }
+            }
+            let suffix_raster = first_unsung.and_then(|(_, byte)| {
+                cache.suffix_raster(view.line, byte, view.font_px, scene).cloned()
+            });
+            draw_active_text(
+                frame,
+                view,
+                scene,
+                scene.time,
+                &timings,
+                glowc,
+                rainbow_offset,
+                active_raster.as_ref(),
+                first_unsung,
+                suffix_raster.as_ref(),
+            );
         } else {
-            let tint = if view.offset < 0 { edge } else { dim };
+            // Rainbow mode keeps non-active rows plain theme ink (white on dark) with no
+            // rainbow or waiting tint, only the active row carries rainbow colours.
+            let tint = if rainbow_enabled {
+                scene.theme.primary
+            } else if view.offset < 0 {
+                edge
+            } else {
+                dim
+            };
             let alpha = view.opacity.clamp(0.0, 1.0) * if view.offset < 0 { 0.76 } else { 0.72 };
-            if let Some(raster) = cache.neighbor_raster(view.line, view.font_px, tint, rainbow_offset, scene) {
+            if let Some(raster) = cache.neighbor_raster(view.line, view.font_px, tint, None, scene) {
                 let handle = raster.handle.clone();
                 let width = raster.width;
                 let height = raster.height;
@@ -1213,6 +1286,8 @@ fn draw_active_text(
     glowc: Rgb,
     rainbow_offset: Option<usize>,
     rainbow_raster: Option<&Raster>,
+    first_unsung: Option<(usize, usize)>,
+    suffix_raster: Option<&Raster>,
 ) {
     let font_px = view.font_px;
     let metrics = &view.metrics;
@@ -1263,9 +1338,8 @@ fn draw_active_text(
         }
 
         if let (Some(offset), Some(raster)) = (rainbow_offset, rainbow_raster) {
-            // Two cached image draws (muted full line + full-strength sung-prefix clip) replace
-            // 20+ per-glyph text shapes, keeping 60/120 fps cheap on the low-end tablet while
-            // preserving per-character colour and exact reveal timing.
+            // Rainbow mode: unsung text is plain white (theme ink on light) with no waiting
+            // colour; only the already-sung prefix is drawn with per-character rainbow hues.
             let bucket = rainbow_bucket(font_px);
             let ratio = font_px / bucket;
             let image_width = raster.width * ratio;
@@ -1275,36 +1349,32 @@ fn draw_active_text(
                 Point::new(left, -image_height * 0.5),
                 Size::new(image_width, image_height),
             );
+
+            // Full-line rainbow raster is one cached GPU image; the unsung suffix is then
+            // overlaid as a cached plain-white/theme-ink raster image (image-on-image keeps the
+            // layer order deterministic in iced; a text layer would sit under the image).
             frame.draw_image(
                 bounds,
-                iced_widget::canvas::Image::new(raster.handle.clone()).opacity(0.56 * opacity),
+                iced_widget::canvas::Image::new(raster.handle.clone()).opacity(0.96 * opacity),
             );
-
-            let mut clip_right = origin;
-            for (idx, (_byte, ch)) in text.char_indices().enumerate() {
-                if ch.is_whitespace() {
-                    continue;
-                }
-                let (_, end) = char_timing(idx);
-                if time >= end {
-                    let right = origin
-                        + metrics.ends.get(idx).copied().unwrap_or(0.0).max(
-                            metrics.starts.get(idx).copied().unwrap_or(0.0),
-                        ) * font_px;
-                    clip_right = clip_right.max(right);
-                }
-            }
-            if clip_right > origin + 0.01 {
-                let clip = Rectangle::new(
-                    Point::new(origin - 1.0, -font_px * 1.4),
-                    Size::new(clip_right - origin + 1.0, font_px * 2.8),
-                );
-                frame.with_clip(clip, |frame| {
+            if let Some((idx, _byte)) = first_unsung {
+                if let Some(suffix) = suffix_raster {
+                    let suffix_width = suffix.width * ratio;
+                    let suffix_height = suffix.height * ratio;
+                    let suffix_left = origin
+                        + metrics.starts.get(idx).copied().unwrap_or(0.0) * font_px
+                        - suffix.left * ratio;
                     frame.draw_image(
-                        bounds,
-                        iced_widget::canvas::Image::new(raster.handle.clone()).opacity(0.96 * opacity),
+                        Rectangle::new(
+                            Point::new(suffix_left, -suffix_height * 0.5),
+                            Size::new(suffix_width, suffix_height),
+                        ),
+                        iced_widget::canvas::Image::new(suffix.handle.clone()).opacity(opacity),
                     );
-                });
+                } else {
+                    let left = origin + metrics.starts.get(idx).copied().unwrap_or(0.0) * font_px;
+                    draw_run(frame, &text[_byte..], left, font_px, color(scene.theme.primary, opacity));
+                }
             }
 
             visible_ord = 0;
@@ -1323,7 +1393,8 @@ fn draw_active_text(
                 }
             }
         } else if let Some(offset) = rainbow_offset {
-            // Fallback if the raster could not be allocated: per-character rainbow runs.
+            // Fallback if the raster could not be allocated: sung characters keep their rainbow
+            // hue, unsung characters stay plain white/theme ink with no waiting colour.
             let mut visible_ord = 0usize;
             for (idx, (_byte, ch)) in text.char_indices().enumerate() {
                 if ch.is_whitespace() {
@@ -1332,17 +1403,17 @@ fn draw_active_text(
                 let hue = rainbow::color_at(scene, offset, visible_ord);
                 visible_ord += 1;
                 let (start, end) = char_timing(idx);
-                let alpha = if time >= start && time < end {
-                    1.0
+                let (tint, alpha) = if time >= start && time < end {
+                    (hue, 1.0)
                 } else if time >= end {
-                    0.94
+                    (hue, 0.94)
                 } else {
-                    0.56
+                    (scene.theme.primary, 1.0)
                 };
                 let left = origin + metrics.starts.get(idx).copied().unwrap_or(0.0) * font_px;
                 let mut buffer = [0u8; 4];
                 let single = ch.encode_utf8(&mut buffer);
-                draw_run(frame, single, left, font_px, color(hue, alpha * opacity));
+                draw_run(frame, single, left, font_px, color(tint, alpha * opacity));
             }
         } else {
             // Body runs: waiting (dim) / singing (accent) / sung (primary). Runs start at their

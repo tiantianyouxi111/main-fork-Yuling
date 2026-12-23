@@ -94,15 +94,12 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
    private static final float TRANSLATION_ALPHA = 0.7F;
    // Shared by karaoke rows waiting off-anchor and unrevealed glyphs in the target row.
    private static final float KARAOKE_STANDBY_ALPHA = 0.3F;
-   /** Monet rainbow: dark-mode waiting tint; light mode uses a strong blue instead of white so it stays readable on paper/custom backgrounds. */
+   /** Monet rainbow: waiting text is sky-blue on the dark stage while light mode uses black ink. */
    private static final int MONET_RAINBOW_WAITING_COLOR = 0xFF95CEFF;
-   private static final int MONET_RAINBOW_LIGHT_WAITING_COLOR = 0xFF2F62A0;
+   private static final int MONET_RAINBOW_LIGHT_WAITING_COLOR = 0xFF000000;
    private static final int MONET_RAINBOW_FINISHED_COLOR = 0xFFFFFFFF;
-   /** Rainbow waiting lines keep most of their opacity: the old 0.3 wash vanished on light/custom backdrops. */
-   private static final float MONET_RAINBOW_STANDBY_ALPHA = 0.78F;
-   private static final int MONET_RAINBOW_LIGHT_INK = 0xFF1C1917;
-   private static final float MONET_RAINBOW_WAITING_DARKEN = 0.28F;
-   private static final float MONET_RAINBOW_PENDING_DARKEN = 0.36F;
+   /** Waiting rows use a gentle alpha so black ink on light paper stays readable without turning heavy. */
+   private static final float MONET_RAINBOW_STANDBY_ALPHA = 0.55F;
    private static final long KARAOKE_TERMINAL_SCAN_MS = 360L;
    private static final long KARAOKE_SCROLL_COLLAPSE_GAP_MAX_MS = KARAOKE_TERMINAL_SCAN_MS * 2L;
    private static final int KARAOKE_SCROLL_COLLAPSE_MAX_SKIPPED_SOURCES = 2;
@@ -268,10 +265,6 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
    private boolean monetRainbowPerChar = true;
    @Nullable
    private int[] monetRainbowPalette;
-   @Nullable
-   private int[] monetRainbowWaitingPaletteCache;
-   @Nullable
-   private int[] monetRainbowWaitingPaletteSource;
    private int monetRainbowBase;
    @Nullable
    private int[] monetLineOrdinalsCache;
@@ -755,10 +748,6 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
    }
 
    public void applyDarkMode(boolean darkMode) {
-      if (this.darkMode != darkMode) {
-         this.monetRainbowWaitingPaletteCache = null;
-         this.monetRainbowWaitingPaletteSource = null;
-      }
       this.darkMode = darkMode;
       this.activeTextColor = darkMode ? -527380 : -15066598;
       this.inactiveTextColor = darkMode ? -1493699604 : -1944446438;
@@ -903,8 +892,6 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
       }
       this.monetRainbowEnabled = nextEnabled;
       this.monetRainbowPalette = nextEnabled ? palette : null;
-      this.monetRainbowWaitingPaletteCache = null;
-      this.monetRainbowWaitingPaletteSource = null;
       this.monetRainbowBase = nextBase;
       this.monetRainbowPerChar = nextPerChar;
       this.refreshRowColors();
@@ -916,61 +903,21 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
    }
 
    /**
-    * Unscanned part of the active line in per-character rainbow mode: sky-blue on the dark stage,
-    * white in light mode.
+    * Unscanned part of the active line in rainbow mode: sky-blue on the dark stage, black in
+    * light mode so the waiting suffix stays readable on paper/custom backgrounds.
     */
    private int monetRainbowActiveWaitingColor() {
-      return this.darkMode ? MONET_RAINBOW_WAITING_COLOR : 0xFFFFFFFF;
+      return this.darkMode
+            ? MONET_RAINBOW_WAITING_COLOR
+            : this.withColorAlpha(MONET_RAINBOW_LIGHT_WAITING_COLOR, 0.62F);
    }
 
    /**
-    * Waiting rows after the active line: white on the dark stage, sky-blue in light mode so the
-    * waiting text stays readable against the paper background.
+    * Waiting rows after the active line: white on the dark stage, black in light mode so the
+    * waiting text stays readable against the paper background without becoming a dark blue band.
     */
    private int monetRainbowWaitingRowColor() {
-      return this.darkMode ? 0xFFFFFFFF : MONET_RAINBOW_WAITING_COLOR;
-   }
-
-   /** Readable non-active main lyric colour on both dark and light/custom backgrounds. */
-   private int monetRainbowMainWaitingColor() {
       return this.darkMode ? 0xFFFFFFFF : MONET_RAINBOW_LIGHT_WAITING_COLOR;
-   }
-
-   /** Ink used to mute an unscanned char's own hue without turning it white/unreadable. */
-   private int monetRainbowPendingInkColor() {
-      return this.darkMode ? 0xFFB8DDFF : MONET_RAINBOW_LIGHT_INK;
-   }
-
-   private static int blendRgbColor(int color, int toward, float ratio) {
-      float t = Math.max(0.0F, Math.min(1.0F, ratio));
-      int a = (color >>> 24) & 0xFF;
-      int r = Math.round(((color >> 16) & 0xFF) * (1.0F - t) + ((toward >> 16) & 0xFF) * t);
-      int g = Math.round(((color >> 8) & 0xFF) * (1.0F - t) + ((toward >> 8) & 0xFF) * t);
-      int b = Math.round((color & 0xFF) * (1.0F - t) + (toward & 0xFF) * t);
-      return (a << 24) | (Math.max(0, Math.min(255, r)) << 16) | (Math.max(0, Math.min(255, g)) << 8) | Math.max(0, Math.min(255, b));
-   }
-
-   /** Waiting/passed lyric lines carry their own muted rainbow hues in per-char mode. */
-   @Nullable
-   private int[] monetWaitingRainbowPalette() {
-      int[] palette = this.monetRainbowPalette;
-      if (palette == null || palette.length == 0) {
-         return null;
-      }
-      if (this.monetRainbowWaitingPaletteCache != null && this.monetRainbowWaitingPaletteSource == palette) {
-         return this.monetRainbowWaitingPaletteCache;
-      }
-      int[] out = new int[palette.length];
-      if (this.darkMode) {
-         System.arraycopy(palette, 0, out, 0, palette.length);
-      } else {
-         for (int i = 0; i < palette.length; i++) {
-            out[i] = blendRgbColor(palette[i], MONET_RAINBOW_LIGHT_INK, MONET_RAINBOW_WAITING_DARKEN);
-         }
-      }
-      this.monetRainbowWaitingPaletteCache = out;
-      this.monetRainbowWaitingPaletteSource = palette;
-      return out;
    }
 
    /** Palette index of the first visible glyph of a row; -1 when rainbow colouring is off. */
@@ -1818,10 +1765,21 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
                if (cursor > 0 && stamp < lastTime) {
                   stamp = lastTime;
                }
+               long explicitEnd = hasEndTimes && tokenEndTimeMs.get(i) != null
+                     ? tokenEndTimeMs.get(i) : Long.MIN_VALUE;
+               if (cursor > 0 && stamp == timeMs[cursor - 1]) {
+                  // Chords/echo words sharing one start stamp form one scan cell: extend its
+                  // coverage and keep the latest sung end instead of a 1 ms token.
+                  endCp[cursor - 1] = end;
+                  if (explicitEnd > endTimeMs[cursor - 1]) {
+                     endTimeMs[cursor - 1] = explicitEnd;
+                  }
+                  lastEndCp = end;
+                  continue;
+               }
 
                timeMs[cursor] = stamp;
-               endTimeMs[cursor] = hasEndTimes && tokenEndTimeMs.get(i) != null
-                     ? tokenEndTimeMs.get(i) : Long.MIN_VALUE;
+               endTimeMs[cursor] = explicitEnd;
                endCp[cursor] = end;
                lastTime = stamp;
                lastEndCp = end;
@@ -5353,20 +5311,12 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
             long activeTranslationHdrColor = useHdrHighlight ? this.hdrHighlightTextColor(translationAlpha, hdrProgress, this.hdrWhiteRatio) : 0L;
             holder.row.setRowVisualState(active, translationColor, translationColor, activeTranslationHdrColor, useHdrHighlight && hdrProgress > 0.001F, blurRadiusPx);
          } else {
-            // In per-char mode every lyric line keeps its own rainbow hues (active full strength,
-            // waiting/passed muted) so no line turns white or loses colours. In line-by-line mode
-            // only the active line takes its shared hue; other lines use a readable waiting ink.
-            boolean rainbowRow = rainbowOn && (active || this.monetRainbowPerChar);
+            // Only the active line carries rainbow hues; waiting/passed lines use the plain
+            // waiting ink (white on dark, black on light) instead of full-colour lyrics.
+            boolean rainbowRow = active && rainbowOn;
             int rainbowStart = rainbowRow ? this.monetRowRainbowStart(holder.sourceIndex, holder.lineCodePointStart, false) : -1;
-            int[] rowPalette = null;
-            if (rainbowStart >= 0) {
-               rowPalette = active ? this.monetRainbowPalette : this.monetWaitingRainbowPalette();
-            }
-            holder.row.setRowRainbow(rowPalette, rainbowStart, this.monetRainbowPerChar);
-            if (rainbowOn) {
-               holder.row.setRowRainbowPendingInk(this.monetRainbowPendingInkColor());
-            }
-            int rowMainColor = active ? activeMainColor : (rainbowOn ? this.monetRainbowMainWaitingColor() : inactiveMainColor);
+            holder.row.setRowRainbow(rainbowStart >= 0 ? this.monetRainbowPalette : null, rainbowStart, this.monetRainbowPerChar);
+            int rowMainColor = waitingRow ? this.monetRainbowWaitingRowColor() : (active ? activeMainColor : inactiveMainColor);
             long activeMainHdrColor = useHdrHighlight ? this.hdrHighlightTextColor(1.0F, hdrProgress, this.hdrWhiteRatio) : 0L;
             holder.row.setRowVisualState(active, rowMainColor, rowMainColor, activeMainHdrColor, useHdrHighlight && hdrProgress > 0.001F, blurRadiusPx);
          }
@@ -5621,10 +5571,10 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
                   int activeColor;
                   int pendingColor;
                   if (this.monetRainbowEnabled) {
-                     // Rainbow: unscanned text stays readable with its waiting tint until the
-                     // scan arrives; per-character rows mute each character's own hue instead.
+                     // Rainbow: unscanned text keeps one plain waiting colour (black in light
+                     // mode, sky-blue on dark) until the scan arrives; no per-character tint.
                      activeColor = MONET_RAINBOW_FINISHED_COLOR;
-                     pendingColor = this.monetRainbowMainWaitingColor();
+                     pendingColor = this.monetRainbowActiveWaitingColor();
                   } else {
                      activeColor = this.withColorAlpha(baseText, 1.0F);
                      pendingColor = this.withColorAlpha(baseText, KARAOKE_STANDBY_ALPHA);
@@ -5913,16 +5863,8 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
    }
 
    private float resolveStandbySourceAlpha(int sourceIndex) {
-      float base;
-      if (this.monetRainbowEnabled) {
-         base = MONET_RAINBOW_STANDBY_ALPHA;
-         if (this.visualSourceIndex >= 0 && sourceIndex < this.visualSourceIndex) {
-            // Passed lines stay readable but clearly weaker than the next waiting line.
-            base *= 0.78F;
-         }
-      } else {
-         base = this.isKaraokeSource(sourceIndex) ? KARAOKE_STANDBY_ALPHA : NON_TARGET_ALPHA;
-      }
+      float standbyAlpha = this.monetRainbowEnabled ? MONET_RAINBOW_STANDBY_ALPHA : KARAOKE_STANDBY_ALPHA;
+      float base = this.isKaraokeSource(sourceIndex) ? standbyAlpha : NON_TARGET_ALPHA;
       return base * this.resolveDistanceAlphaFactor(sourceIndex);
    }
 
@@ -7545,7 +7487,6 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
       private int currentSolidColor = -15066598;
       @Nullable
       private int[] rowRainbowPalette = null;
-      private int rowRainbowPendingInk = 0xFF202428;
       private int rowRainbowStart = 0;
       private boolean rowRainbowActive = false;
       private boolean rowRainbowPerChar = true;
@@ -7554,7 +7495,6 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
       private int[] rowRainbowPaletteIndices = null;
       private int visibleCodePointCount = 0;
       private int[] perLetterRainbowColorScratch = new int[8];
-      private int[] perLetterRainbowPendingScratch = new int[8];
       private float[] perLetterRainbowStartScratch = new float[8];
       private float[] perLetterRainbowEndScratch = new float[8];
       @NonNull
@@ -8253,15 +8193,6 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
          setRowRainbow(palette, startIndex, perChar, null);
       }
 
-      void setRowRainbowPendingInk(int color) {
-         this.rowRainbowPendingInk = color;
-      }
-
-      private int muteRainbowColor(int rainbow) {
-         int alpha = rainbow & 0xFF000000;
-         return alpha | (NowPlayingLyricsTickerView.blendRgbColor(rainbow, this.rowRainbowPendingInk, MONET_RAINBOW_PENDING_DARKEN) & 0x00FFFFFF);
-      }
-
       void setRowRainbow(@Nullable int[] palette, int startIndex, boolean perChar, @Nullable int[] paletteIndices) {
          if (palette == null || palette.length == 0) {
             this.rowRainbowPalette = null;
@@ -8314,21 +8245,6 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
          }
          int codePointStart = glyphIndex >= 0 && glyphIndex < this.glyphCodePointStart.length ? this.glyphCodePointStart[glyphIndex] : 0;
          int rainbow = this.resolveCodePointRainbowColor(codePointStart);
-         int alpha = this.currentSolidColor & 0xFF000000;
-         return alpha != 0 ? (alpha | (rainbow & 0x00FFFFFF)) : rainbow;
-      }
-
-      /** Own palette hue of a glyph even in line-by-line mode (used for the unsung suffix). */
-      private int resolveGlyphOwnRainbowColor(int glyphIndex) {
-         int[] palette = this.rowRainbowPalette;
-         if (!this.rowRainbowActive || palette == null || palette.length == 0) {
-            return this.currentSolidColor;
-         }
-         int codePointStart = glyphIndex >= 0 && glyphIndex < this.glyphCodePointStart.length ? this.glyphCodePointStart[glyphIndex] : 0;
-         int ordinal = codePointStart >= 0 && codePointStart < this.codePointVisibleOrdinal.length
-               ? this.codePointVisibleOrdinal[codePointStart] : codePointStart;
-         int length = palette.length;
-         int rainbow = palette[((this.rowRainbowStart + Math.max(0, ordinal)) % length + length) % length];
          int alpha = this.currentSolidColor & 0xFF000000;
          return alpha != 0 ? (alpha | (rainbow & 0x00FFFFFF)) : rainbow;
       }
@@ -8481,20 +8397,15 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
                int alphaMask = revealedColor & 0xFF000000;
                int opaqueRainbow = alphaMask | (rainbow & 0x00FFFFFF);
                if (this.rowRainbowPerChar) {
-                  // Per-character: reached characters keep their full rainbow hue; unreached
-                  // characters keep a muted version of their own hue instead of turning white,
-                  // so the line never looks like it lost colours.
+                  // Per-character: reached characters keep their own rainbow hue; the unscanned
+                  // suffix stays the plain waiting colour passed in as pendingColor.
                   glyphRevealedColor = alphaMask | (rainbow & 0x00FFFFFF);
                   glyphFinishedColor = opaqueRainbow;
-                  glyphPendingColor = alphaMask | (this.muteRainbowColor(rainbow) & 0x00FFFFFF);
                } else {
-                  // Line by line: reached characters share the line hue, while the unscanned
-                  // suffix keeps each character's own muted rainbow hue (same as per-character
-                  // mode) so it shows colours in both light and dark themes instead of one wash.
+                  // Line by line: reached characters share the line hue; the unscanned suffix
+                  // also stays the plain waiting colour until the scan reaches it.
                   glyphRevealedColor = opaqueRainbow;
                   glyphFinishedColor = opaqueRainbow;
-                  int ownRainbow = this.resolveGlyphOwnRainbowColor(i);
-                  glyphPendingColor = alphaMask | (this.muteRainbowColor(ownRainbow) & 0x00FFFFFF);
                }
             }
             if (runStart >= safeVisibleCount) {
@@ -8559,7 +8470,6 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
          int letterCount = glyph.getLetterCount();
          if (this.perLetterRainbowColorScratch.length < letterCount) {
             this.perLetterRainbowColorScratch = new int[letterCount];
-            this.perLetterRainbowPendingScratch = new int[letterCount];
             this.perLetterRainbowStartScratch = new float[letterCount];
             this.perLetterRainbowEndScratch = new float[letterCount];
          }
@@ -8574,7 +8484,6 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
             letterCodePoint = Math.max(0, Math.min(this.visibleCharCount - 1, letterCodePoint));
             int hue = this.resolveCodePointRainbowColor(letterCodePoint);
             this.perLetterRainbowColorScratch[letter] = alphaMask | (hue & 0x00FFFFFF);
-            this.perLetterRainbowPendingScratch[letter] = alphaMask | (this.muteRainbowColor(hue) & 0x00FFFFFF);
             float left = letterCodePoint < this.codePointLeftPx.length
                   ? this.codePointLeftPx[letterCodePoint] - runLeftPx : 0.0F;
             int nextCodePoint = letter + 1 < letterCount
@@ -8591,7 +8500,6 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
             this.perLetterRainbowEndScratch[letter] = Math.max(left, right);
          }
          glyph.setPerLetterRainbow(this.perLetterRainbowColorScratch,
-               this.perLetterRainbowPendingScratch,
                this.perLetterRainbowStartScratch, this.perLetterRainbowEndScratch,
                letterCount, scanFrontPx, this.karaokeScanFeatherPx);
       }
@@ -8916,6 +8824,8 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
                   if (nextStartMs > tokenStartMs) {
                      durationMs = Math.min(durationMs, nextStartMs - tokenStartMs);
                   }
+               } else if (timeline.terminalEndMs > tokenStartMs) {
+                  durationMs = Math.min(durationMs, timeline.terminalEndMs - tokenStartMs);
                }
                return Math.max(1L, durationMs);
             }
