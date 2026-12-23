@@ -488,6 +488,10 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
    private float presentationRisePx;
    @Nullable
    private ValueAnimator trackAnimator;
+   /** Scroll-only pre-roll into the next line; highlight stays on the current line until its stamp. */
+   @Nullable
+   private ValueAnimator preScrollAnimator;
+   private int preScrollTarget = -1;
    /** Hands the highlight to the next sung line while the lyrics are browsed (track left alone). */
    @Nullable
    private ValueAnimator browseHandoffAnimator;
@@ -3296,7 +3300,7 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
    }
 
    private boolean shouldRunRealtimeTimedLyricsFrame(long renderPositionMs) {
-      if (!this.sourceAlphaTransitionActive && this.trackAnimator == null && this.activeLagSession == null) {
+      if (!this.sourceAlphaTransitionActive && this.trackAnimator == null && this.preScrollAnimator == null && this.activeLagSession == null) {
          if (this.hasActiveKaraokeMotionFrame(renderPositionMs) || this.hasRecentKaraokeGlyphLiftFrame(renderPositionMs)) {
             return true;
          } else {
@@ -3515,28 +3519,7 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
    }
 
    private boolean isPreparedNextAlphaWindowActive(long renderPositionMs) {
-      if (this.visualSourceIndex >= 0 && this.visualSourceIndex + 1 < this.sourceGroups.size()) {
-         SourceGroup activeGroup = (SourceGroup)this.sourceGroups.get(this.visualSourceIndex);
-         SourceGroup nextGroup = (SourceGroup)this.sourceGroups.get(this.visualSourceIndex + 1);
-         if (!activeGroup.prepCountdown && !nextGroup.prepCountdown) {
-            if (this.isKaraokeSource(this.visualSourceIndex)) {
-               return false;
-            } else {
-               long activeStamp = activeGroup.timeMs;
-               long nextStamp = nextGroup.timeMs;
-               if (activeStamp >= 0L && nextStamp > activeStamp) {
-                  long windowStart = activeStamp + (long)Math.round((float)(nextStamp - activeStamp) * 0.5F);
-                  return renderPositionMs > windowStart && renderPositionMs < nextStamp;
-               } else {
-                  return false;
-               }
-            }
-         } else {
-            return false;
-         }
-      } else {
-         return false;
-      }
+      return false;
    }
 
    private void beginManualScrollPause() {
@@ -4362,11 +4345,12 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
          int previousVisualSourceIndex = this.resolveTransitionHandoffSourceIndex();
          boolean changed = resolved != previousSourceIndex;
          if (!changed) {
+            this.maybeStartPreScroll(renderPositionMs);
             // refreshRowAlphaState starts with this same geometry check.
             this.refreshRowAlphaState(renderPositionMs);
             this.refreshPrepCountdownRows(renderPositionMs);
             if (this.getWidth() != 0 && this.getHeight() != 0) {
-               if (this.trackAnimator == null || !this.trackAnimator.isRunning()) {
+               if ((this.trackAnimator == null || !this.trackAnimator.isRunning()) && this.preScrollAnimator == null) {
                   this.trackContainer.setTranslationY(this.resolveTrackTranslationY(previousVisualSourceIndex));
                }
 
@@ -4374,6 +4358,7 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
                this.requestLayout();
             }
          } else {
+            boolean preArrived = this.preScrollAnimator != null && this.preScrollTarget == resolved;
             boolean shouldAnimate = !immediate && this.tickerEnabled && this.getVisibility() == 0 && this.getAlpha() > 0.01F;
             float outgoingStartAlpha = shouldAnimate ? this.resolveCurrentDisplayedMainRowAlpha(previousVisualSourceIndex, renderPositionMs) : 1.0F;
             float incomingStartAlpha = shouldAnimate ? this.resolveSourceTransitionIncomingStartAlpha(resolved, renderPositionMs) : 1.0F;
@@ -4385,7 +4370,17 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
 
             this.activeSourceIndex = resolved;
             if (this.getWidth() != 0 && this.getHeight() != 0) {
-               if (!shouldAnimate) {
+               if (preArrived) {
+                  // The scroll pre-roll already put the next row in place; hand the highlight over
+                  // exactly on its timestamp without an extra scroll or fade flash.
+                  this.clearSourceAlphaTransition();
+                  this.commitVisualSourceIndex(resolved);
+                  this.applyFocusDrivenGeometry(false, -1, true);
+                  this.trackContainer.setTranslationY(this.resolveTrackTranslationY(resolved));
+                  this.refreshRowAlphaState(renderPositionMs);
+                  this.refreshPrepCountdownRows(renderPositionMs);
+                  this.kickLagChain();
+               } else if (!shouldAnimate) {
                   this.clearSourceAlphaTransition();
                   this.clearRowLagAnimations();
                   this.commitVisualSourceIndex(resolved);
@@ -5499,9 +5494,10 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
                   int baseText = this.monetBaseTextColor();
                   int activeColor;
                   int pendingColor;
-                  if (this.monetRainbowEnabled && this.monetRainbowPerChar) {
-                     // Per-character: characters turn to their own hue as the scan reaches them
-                     // from the front; unscanned text stays white in dark mode, sky-blue in light.
+                  if (this.monetRainbowEnabled) {
+                     // Rainbow (both line-by-line and per-character): unscanned text stays the
+                     // waiting colour (sky-blue in dark mode, white in light mode) until the scan
+                     // arrives, matching the per-character suffix treatment.
                      activeColor = MONET_RAINBOW_FINISHED_COLOR;
                      pendingColor = this.monetRainbowActiveWaitingColor();
                   } else {
@@ -5517,7 +5513,7 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
                   int activeColor;
                   int pendingColor;
                   float pendingTranslationAlpha;
-                  if (this.monetRainbowEnabled && this.monetRainbowPerChar) {
+                  if (this.monetRainbowEnabled) {
                      activeColor = this.withColorAlpha(MONET_RAINBOW_FINISHED_COLOR, translationAlpha);
                      pendingColor = this.withColorAlpha(this.monetRainbowActiveWaitingColor(), translationAlpha);
                      pendingTranslationAlpha = translationAlpha;
@@ -5785,37 +5781,9 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
    }
 
    private float resolvePreparedNextAlpha(long renderPositionMs) {
-      if (this.visualSourceIndex >= 0 && this.visualSourceIndex + 1 < this.sourceGroups.size()) {
-         SourceGroup activeGroup = (SourceGroup)this.sourceGroups.get(this.visualSourceIndex);
-         if (activeGroup.prepCountdown) {
-            return NON_TARGET_ALPHA;
-         } else {
-            TimedLine activeLine = this.visualSourceIndex < this.timedLines.size() ? (TimedLine)this.timedLines.get(this.visualSourceIndex) : null;
-            KaraokeTimeline activeMainTimeline = activeLine != null ? activeLine.karaokeTimeline : null;
-            KaraokeTimeline activeTranslationTimeline = this.visualSourceIndex < this.timedTranslationTimelines.size() ? (KaraokeTimeline)this.timedTranslationTimelines.get(this.visualSourceIndex) : null;
-            if (activeMainTimeline == null && activeTranslationTimeline == null) {
-               long activeStamp = activeGroup.timeMs;
-               long nextStamp = ((SourceGroup)this.sourceGroups.get(this.visualSourceIndex + 1)).timeMs;
-               if (activeStamp >= 0L && nextStamp > activeStamp) {
-                  long windowStart = activeStamp + (long)Math.round((float)(nextStamp - activeStamp) * 0.5F);
-                  if (renderPositionMs <= windowStart) {
-                     return NON_TARGET_ALPHA;
-                  } else if (renderPositionMs >= nextStamp) {
-                     return 0.6F;
-                  } else {
-                     float t = (float)(renderPositionMs - windowStart) / (float)Math.max(1L, nextStamp - windowStart);
-                     return this.lerpAlpha(NON_TARGET_ALPHA, 0.6F, t);
-                  }
-               } else {
-                  return NON_TARGET_ALPHA;
-               }
-            } else {
-               return KARAOKE_STANDBY_ALPHA;
-            }
-         }
-      } else {
-         return NON_TARGET_ALPHA;
-      }
+      // Never brighten the upcoming row before its timestamp. The scroll pre-roll moves it into
+      // place while it keeps the waiting colour, then the line switches exactly on the stamp.
+      return NON_TARGET_ALPHA;
    }
 
    private float resolveStandbySourceAlpha(int sourceIndex) {
@@ -6088,14 +6056,6 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
                return collapsedIndex;
             }
 
-            int nextIndex = answer + 1;
-            if (nextIndex < this.sourceGroups.size()) {
-               long nextStamp = ((SourceGroup)this.sourceGroups.get(nextIndex)).timeMs;
-               long advanceMs = this.resolveKaraokeScrollAdvanceMs(answer, nextIndex);
-               if (advanceMs > 0L && positionMs >= nextStamp - advanceMs) {
-                  return nextIndex;
-               }
-            }
          }
 
          return answer;
@@ -6167,7 +6127,7 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
 
    private int resolveCollapsedKaraokeScrollIndex(int timestampSourceIndex, long positionMs) {
       CollapsedKaraokeSpan span = this.resolveCollapsedKaraokeSpan(timestampSourceIndex, positionMs);
-      return span == null ? -1 : (positionMs >= span.scrollStartMs ? span.targetIndex : span.anchorIndex);
+      return span == null ? -1 : (positionMs >= span.targetTimeMs ? span.targetIndex : span.anchorIndex);
    }
 
    @Nullable
@@ -6458,6 +6418,91 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
       }
    }
 
+   private void cancelPreScrollAnimator() {
+      ValueAnimator animator = this.preScrollAnimator;
+      this.preScrollAnimator = null;
+      this.preScrollTarget = -1;
+      if (animator != null) {
+         try {
+            animator.cancel();
+         } catch (Throwable ignored) {
+         }
+      }
+   }
+
+   /**
+    * Moves the rail toward the next line during the usual pre-scroll lead, without changing the
+    * active/visual source. The highlight and colour therefore stay on the current line until the
+    * next timestamp, while the next row still arrives in place seamlessly on the beat.
+    */
+   private void maybeStartPreScroll(long renderPositionMs) {
+      if (this.preScrollAnimator != null || this.manualScrollActive || this.progressScrubbingActive
+            || this.sourceAlphaTransitionActive || this.trackAnimator != null && this.trackAnimator.isRunning()
+            || !this.tickerEnabled || !this.playbackRunning || this.timedLines.isEmpty()
+            || this.getWidth() <= 0 || this.getHeight() <= 0) {
+         return;
+      }
+      int current = this.activeSourceIndex;
+      if (current < 0 || current != this.visualSourceIndex) {
+         return;
+      }
+      int next = current + 1;
+      if (next >= this.sourceGroups.size() || next >= this.timedLines.size()) {
+         return;
+      }
+      SourceGroup currentGroup = (SourceGroup)this.sourceGroups.get(current);
+      SourceGroup nextGroup = (SourceGroup)this.sourceGroups.get(next);
+      if (currentGroup.prepCountdown || nextGroup.prepCountdown) {
+         return;
+      }
+      long nextStamp = nextGroup.timeMs;
+      long currentStamp = currentGroup.timeMs;
+      if (currentStamp < 0L || nextStamp <= currentStamp) {
+         return;
+      }
+      long advanceMs = this.resolveKaraokeScrollAdvanceMs(current, next);
+      if (advanceMs <= 0L) {
+         return;
+      }
+      long startMs = nextStamp - advanceMs;
+      if (renderPositionMs < startMs || renderPositionMs >= nextStamp) {
+         return;
+      }
+      float startY = this.trackContainer.getTranslationY();
+      float targetY = this.resolveTrackTranslationY(next);
+      if (Math.abs(startY - targetY) < 0.5F) {
+         return;
+      }
+      long durationMs = Math.max(1L, nextStamp - renderPositionMs);
+      final ValueAnimator animator = com.lab.hv.RustValueAnimator.ofFloat(new float[]{startY, targetY});
+      this.preScrollAnimator = animator;
+      this.preScrollTarget = next;
+      animator.setDuration(durationMs);
+      animator.setInterpolator(this.trackScrollInterpolator);
+      if (this.lagChain != null) {
+         this.lagChain.setHead(next, false);
+      }
+      this.kickLagChain();
+      animator.addUpdateListener((a) -> {
+         if (this.preScrollAnimator != animator) return;
+         float currentY = (Float)a.getAnimatedValue();
+         this.trackContainer.setTranslationY(currentY);
+         this.updateTrackScrollMotionSample(currentY);
+      });
+      animator.addListener(new AnimatorListenerAdapter() {
+         public void onAnimationEnd(Animator animation) {
+            if (NowPlayingLyricsTickerView.this.preScrollAnimator != animation) return;
+            NowPlayingLyricsTickerView.this.preScrollAnimator = null;
+            NowPlayingLyricsTickerView.this.preScrollTarget = -1;
+            NowPlayingLyricsTickerView.this.trackContainer.setTranslationY(targetY);
+            NowPlayingLyricsTickerView.this.resetTrackScrollMotionSample();
+            NowPlayingLyricsTickerView.this.refreshRowAlphaState(NowPlayingLyricsTickerView.this.resolveRenderPositionMs());
+            NowPlayingLyricsTickerView.this.kickLagChain();
+         }
+      });
+      animator.start();
+   }
+
    private void stopTrackAnimator() {
       this.stopTrackAnimator(false);
    }
@@ -6467,6 +6512,7 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
    }
 
    private void stopTrackAnimator(boolean preserveVisualState) {
+      this.cancelPreScrollAnimator();
       if (this.trackAnimator != null) {
          ValueAnimator animator = this.trackAnimator;
          if (preserveVisualState) {
@@ -8275,18 +8321,18 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
                   glyphRevealedColor = alphaMask | (rainbow & 0x00FFFFFF);
                   glyphFinishedColor = opaqueRainbow;
                } else {
-                  // Line by line: the active line (and its translation) keeps one hue and turns
-                  // white only when it ends.
+                  // Line by line: reached characters share the line hue, while the unscanned
+                  // suffix keeps the same waiting colour as the per-character mode (passed in
+                  // as pendingColor) until the scan reaches it.
                   glyphRevealedColor = opaqueRainbow;
                   glyphFinishedColor = opaqueRainbow;
-                  glyphPendingColor = (pendingColor & 0xFF000000) | (rainbow & 0x00FFFFFF);
                }
             }
             if (runStart >= safeVisibleCount) {
                if (useHdrHighlight) {
                   glyph.setTextColorLong(revealedHdrColor);
                } else {
-                  glyph.setTextColorInt(this.rowRainbowActive && this.rowRainbowPerChar ? glyphPendingColor : glyphRevealedColor);
+                  glyph.setTextColorInt(this.rowRainbowActive ? glyphPendingColor : glyphRevealedColor);
                }
 
                glyph.setTranslationY(0.0F);

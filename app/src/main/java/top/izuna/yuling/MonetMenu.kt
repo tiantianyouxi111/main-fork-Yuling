@@ -135,6 +135,8 @@ internal class MonetPreferences(context: Context) {
         private set
     var rainbowPerChar by mutableStateOf(store.getBoolean("rainbowPerChar", true))
         private set
+    var performanceFps by mutableStateOf(store.getInt("performanceFps", 60).coerceIn(30, 120))
+        private set
     var backgroundUri by mutableStateOf(store.getString("backgroundUri", "").orEmpty())
         private set
     var backgroundKind by mutableStateOf(store.getString("backgroundKind", "").orEmpty())
@@ -144,6 +146,17 @@ internal class MonetPreferences(context: Context) {
         if (rainbowPerChar == next) return
         rainbowPerChar = next
         store.edit().putBoolean("rainbowPerChar", next).apply()
+    }
+
+    fun updatePerformanceFps(next: Int) {
+        val normalized = when {
+            next <= 30 -> 30
+            next <= 60 -> 60
+            else -> 120
+        }
+        if (performanceFps == normalized) return
+        performanceFps = normalized
+        store.edit().putInt("performanceFps", normalized).apply()
     }
 
     fun updateBackground(uri: String, kind: String) {
@@ -449,6 +462,15 @@ internal fun LyricsSettingsContent(
         val candy = settings.candy
         Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     LyricsStylePicker(style) { settings.updateStyle(it) }
+                    LyricsCardGroup("性能与流畅度") {
+                        LyricsFpsRow(settings.performanceFps) { settings.updatePerformanceFps(it) }
+                        Text(
+                            "默认 60 帧；30 帧更省电，120 帧需要屏幕支持高刷新率，否则会跟随屏幕刷新率。",
+                            fontSize = 12.sp,
+                            color = LocalContentColor.current.copy(alpha = 0.58f),
+                            modifier = Modifier.padding(top = 2.dp, bottom = 4.dp),
+                        )
+                    }
                     val app = FoliaApp.from(LocalContext.current)
                     LyricsCardGroup("桌面歌词") {
                         MonetSwitch("桌面悬浮歌词", app.displaySettings.floatingLyricsEnabled) { enabled ->
@@ -1214,6 +1236,60 @@ private fun LyricsSegmentedRow(label: String, first: String, second: String, sec
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(text, fontSize = 12.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium, color = fg)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LyricsFpsRow(selectedFps: Int, onChange: (Int) -> Unit) {
+    val ink = LocalContentColor.current
+    val accent = MaterialTheme.colorScheme.primary
+    val choices = listOf(30, 60, 120)
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text("性能帧率", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            Text("上限", fontSize = 11.sp, color = ink.copy(alpha = 0.5f))
+        }
+        Row(
+            Modifier
+                .clip(RoundedCornerShape(12.dp))
+                .background(ink.copy(alpha = 0.08f))
+                .padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            choices.forEach { fps ->
+                val active = selectedFps == fps
+                val bg by animateColorAsState(
+                    if (active) accent else Color.Transparent,
+                    tween(140, easing = FastOutSlowInEasing),
+                    label = "fpsBg",
+                )
+                val fg by animateColorAsState(
+                    if (active) MaterialTheme.colorScheme.onPrimary else ink.copy(alpha = 0.72f),
+                    tween(140, easing = FastOutSlowInEasing),
+                    label = "fpsFg",
+                )
+                val src = remember(fps) { MutableInteractionSource() }
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(bg)
+                        .springPress().clickable(interactionSource = src, indication = null) { onChange(fps) }
+                        .padding(horizontal = 9.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        fps.toString(),
+                        fontSize = 12.sp,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                        color = fg,
+                    )
                 }
             }
         }

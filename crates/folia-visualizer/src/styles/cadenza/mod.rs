@@ -41,9 +41,25 @@ pub struct Cache {
     entries: Vec<(Key, Rc<LineLayout>)>,
     order: [Vec<usize>; 3],
     rasters: RefCell<Vec<(String, u32, u32, Raster)>>,
+    translation_key: Option<(u64, u32, u32)>,
+    translation: String,
 }
 
 impl Cache {
+    fn translation(&mut self, text: &str, px: f32, width: f32) -> String {
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        for byte in text.bytes() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        let key = (hash, (px * 10.0).round().to_bits(), (width * 2.0).round().to_bits());
+        if self.translation_key != Some(key) {
+            self.translation = crate::clamp_lines(text, px, crate::BOLD, width, 2);
+            self.translation_key = Some(key);
+        }
+        self.translation.clone()
+    }
+
     /// A rasterised resting word: passed words have settled to the primary colour and only rotate,
     /// scale and fade afterwards, so an image avoids rebuilding every glyph outline each frame.
     fn word_raster(&self, text: &str, px: f32, tint: folia_core::Rgb) -> Option<Raster> {
@@ -160,13 +176,13 @@ pub fn draw(scene: &Scene<'_>, cache: &mut Cache, frame: &mut Frame, size: Size)
             }
         }
     });
-    draw_translation(frame, line, size, scene, opacity);
+    draw_translation(frame, line, size, scene, opacity, cache);
 }
 
-fn draw_translation(frame: &mut Frame, line: &Line, size: Size, scene: &Scene<'_>, opacity: f64) {
+fn draw_translation(frame: &mut Frame, line: &Line, size: Size, scene: &Scene<'_>, opacity: f64, cache: &mut Cache) {
     let Some(translation) = line.translation.as_deref().filter(|text| !text.trim().is_empty()) else { return };
     let font_px = (size.width * 0.022).clamp(13.0, 22.0);
-    let content = crate::clamp_lines(translation, font_px, crate::BOLD, size.width * 0.84, 2);
+    let content = cache.translation(translation, font_px, size.width * 0.84);
     frame.fill_text(Text {
         content,
         position: Point::new(size.width * 0.5, size.height - font_px * 2.0),

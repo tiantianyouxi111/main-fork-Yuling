@@ -10,6 +10,7 @@
 // run per line, and the active line is grouped into sung / singing / waiting runs instead of one
 // shaped paragraph per glyph. Camera/projection math stays allocation-free per frame.
 
+use std::cell::RefCell;
 use std::f32::consts::{PI, TAU};
 
 use folia_core::{Line, Rgb};
@@ -17,7 +18,7 @@ use iced_core::{Point, Rectangle, Size, Vector};
 use iced_widget::canvas::{Fill, Frame, Path, Text};
 use iced_widget::text::Alignment;
 
-use crate::styles::monet::{Raster, raster_line};
+use crate::styles::monet::{Raster, shape, raster_line};
 use crate::{Scene, color};
 
 const STEP_DISTANCE: f32 = 8.0;
@@ -131,8 +132,71 @@ pub struct Cache {
     clouds: Vec<Option<Vec<CloudPoint>>>,
     timing_key: Option<(u64, u64, usize)>,
     timings: Vec<(f64, f64)>,
+    metric_cache: RefCell<MetricCache>,
+    translation_key: Option<(u64, u32, u32)>,
+    translation: String,
     raster_key: Option<(usize, u64)>,
     rasters: Vec<RasterEntry>,
+}
+
+#[derive(Clone)]
+struct LineMetrics {
+    starts: Vec<f32>,
+    ends: Vec<f32>,
+    total: f32,
+}
+
+#[derive(Default)]
+struct MetricCache {
+    key: Option<(usize, u64)>,
+    lines: Vec<Option<(u64, LineMetrics)>>,
+}
+
+impl MetricCache {
+    fn metrics(&mut self, index: usize, line: &Line, px: f32) -> LineMetrics {
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        for byte in line.text.bytes() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        if let Some(Some((key, metrics))) = self.lines.get(index) {
+            if *key == hash {
+                return metrics.clone();
+            }
+        }
+        let shaped = shape(&line.text, px, crate::BOLD);
+        let mut starts = Vec::new();
+        let mut ends = Vec::new();
+        for (byte, ch) in line.text.char_indices() {
+            let end = byte + ch.len_utf8();
+            let x0 = shaped.glyphs.iter()
+                .filter(|glyph| glyph.start < end && glyph.end > byte)
+                .map(|glyph| glyph.x)
+                .fold(f32::INFINITY, f32::min);
+            let x1 = shaped.glyphs.iter()
+                .filter(|glyph| glyph.start < end && glyph.end > byte)
+                .map(|glyph| glyph.x + glyph.width)
+                .fold(f32::NEG_INFINITY, f32::max);
+            let (start, stop) = if x0.is_finite() && x1.is_finite() && x1 >= x0 {
+                (x0 / px, x1 / px)
+            } else {
+                let fallback = shaped.x_at(byte) / px;
+                (fallback, fallback + 0.1)
+            };
+            starts.push(start);
+            ends.push(stop);
+        }
+        let metrics = LineMetrics {
+            starts,
+            ends,
+            total: (shaped.width / px).max(0.1),
+        };
+        if self.lines.len() <= index {
+            self.lines.resize(index + 1, None);
+        }
+        self.lines[index] = Some((hash, metrics.clone()));
+        metrics
+    }
 }
 
 struct RasterEntry {
@@ -166,6 +230,33 @@ impl Cache {
             self.clouds[index] = Some(build_cloud(index, seed, place));
         }
         self.clouds[index].as_deref().unwrap_or(&[])
+    }
+
+    fn prepare_metrics(&self, count: usize, seed: u64) {
+        let mut cache = self.metric_cache.borrow_mut();
+        let key = (count, seed);
+        if cache.key != Some(key) || cache.lines.len() != count {
+            cache.lines = vec![None; count];
+            cache.key = Some(key);
+        }
+    }
+
+    fn metrics(&self, index: usize, line: &Line) -> LineMetrics {
+        self.metric_cache.borrow_mut().metrics(index, line, 64.0)
+    }
+
+    fn translation(&mut self, text: &str, px: f32, width: f32) -> String {
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        for byte in text.bytes() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        let key = (hash, (px * 10.0).round().to_bits(), (width * 2.0).round().to_bits());
+        if self.translation_key != Some(key) {
+            self.translation = crate::clamp_lines(text, px, crate::BOLD, width, 2);
+            self.translation_key = Some(key);
+        }
+        self.translation.clone()
     }
 
     fn prepare_rasters(&mut self, count: usize, seed: u64) {
@@ -601,31 +692,7 @@ fn build_cloud(index: usize, base: u64, place: Placement) -> Vec<CloudPoint> {
     points
 }
 
-fn char_advance(ch: char) -> f32 {
-    if ch.is_whitespace() {
-        0.30
-    } else if matches!(ch, '\u{4e00}'..='\u{9fa5}' | '\u{3040}'..='\u{30ff}' | '\u{ac00}'..='\u{d7af}') {
-        1.0
-    } else if matches!(ch, 'i' | 'l' | 'I' | '!' | '.' | ',' | ':' | ';' | '\'' | '`' | '|') {
-        0.28
-    } else if matches!(ch, 'j' | 't' | 'f' | 'r' | '(' | ')' | '[' | ']' | '-') {
-        0.38
-    } else if matches!(ch, 'm' | 'w' | 'M' | 'W') {
-        0.82
-    } else if ch.is_ascii_punctuation() {
-        0.42
-    } else if ch.is_ascii_uppercase() || ch.is_ascii_digit() {
-        0.62
-    } else if ch.is_ascii() {
-        0.53
-    } else {
-        0.82
-    }
-}
 
-fn text_units(text: &str) -> f32 {
-    text.chars().map(char_advance).sum()
-}
 
 fn resolve_truck(word_progress: f32, track_width: f32, visible_half: f32) -> f32 {
     if track_width <= 0.0 {
@@ -641,13 +708,14 @@ fn char_timings(line: &Line) -> Vec<(f64, f64)> {
     if count == 0 {
         return Vec::new();
     }
-    let mut out = vec![(line.start, line.end); count];
+    let mut out = vec![(f64::NAN, f64::NAN); count];
     if line.words.is_empty() {
         let span = (line.end - line.start).max(0.001);
         for (i, slot) in out.iter_mut().enumerate() {
-            let start = line.start + span * i as f64 / count as f64;
-            let end = line.start + span * (i + 1) as f64 / count as f64;
-            *slot = (start, end);
+            *slot = (
+                line.start + span * i as f64 / count as f64,
+                line.start + span * (i + 1) as f64 / count as f64,
+            );
         }
         return out;
     }
@@ -672,6 +740,32 @@ fn char_timings(line: &Line) -> Vec<(f64, f64)> {
             }
         }
         byte_cursor = abs + word.text.len();
+    }
+    // Unmatched characters (spaces, punctuation, a tail the word list skipped) must not keep
+    // the whole-line default: that made the untouched tail look "singing" from the line start
+    // and lit a huge glow run ahead of the karaoke cursor. Distribute each gap evenly between
+    // its matched neighbours instead.
+    let mut i = 0;
+    while i < count {
+        if !out[i].0.is_nan() {
+            i += 1;
+            continue;
+        }
+        let gap_start = i;
+        while i < count && out[i].0.is_nan() {
+            i += 1;
+        }
+        let gap_end = i;
+        let left = if gap_start > 0 { out[gap_start - 1].1 } else { line.start };
+        let right = if gap_end < count { out[gap_end].0 } else { line.end };
+        let (from, to) = if right > left { (left, right) } else { (line.start, line.end.max(line.start + 0.001)) };
+        let n = (gap_end - gap_start) as f64;
+        for (slot_index, slot) in out[gap_start..gap_end].iter_mut().enumerate() {
+            *slot = (
+                from + (to - from) * slot_index as f64 / n,
+                from + (to - from) * (slot_index + 1) as f64 / n,
+            );
+        }
     }
     out
 }
@@ -710,6 +804,7 @@ struct View<'a> {
     font_px: f32,
     opacity: f32,
     active: bool,
+    metrics: LineMetrics,
 }
 
 pub fn draw(scene: &Scene<'_>, cache: &mut Cache, frame: &mut Frame, size: Size) {
@@ -736,8 +831,10 @@ pub fn draw(scene: &Scene<'_>, cache: &mut Cache, frame: &mut Frame, size: Size)
 
     let seed = hash_seed(scene.seed);
     cache.prepare_clouds(lines.len(), seed);
+    cache.prepare_metrics(lines.len(), seed);
     cache.prepare_rasters(lines.len(), seed);
-    let path = cache.path(lines.len(), seed);
+    // Clone the small station table so the immutable metrics cache can be read alongside it.
+    let path = cache.path(lines.len(), seed).to_vec();
     let active_idx = lines.partition_point(|line| line.start <= scene.time).checked_sub(1);
     let focus = active_idx.unwrap_or(0).min(lines.len() - 1);
     let focus_line = &lines[focus];
@@ -754,7 +851,7 @@ pub fn draw(scene: &Scene<'_>, cache: &mut Cache, frame: &mut Frame, size: Size)
     let hero = HERO_DISTANCE;
     let base_frame = path[focus];
     let focus_place = placement(focus, seed);
-    let units = text_units(&focus_line.text).max(0.3);
+    let units = cache.metrics(focus, focus_line).total.max(0.1);
     let font_world_base = LINE_FONT_SIZE * scene.font_scale.clamp(0.55, 1.7);
     let font_at_hero = font_world_base * focal / hero;
     let fit = ((TARGET_FRAME_WIDTH_FRACTION * size.width) / (units * font_at_hero).max(1.0)).clamp(MIN_FIT_SCALE, 1.28);
@@ -803,7 +900,8 @@ pub fn draw(scene: &Scene<'_>, cache: &mut Cache, frame: &mut Frame, size: Size)
         let line = &lines[index];
         let station = path[index];
         let place = placement(index, seed);
-        let line_units = text_units(&line.text).max(0.3);
+        let line_metrics = cache.metrics(index, line);
+        let line_units = line_metrics.total.max(0.1);
         let font_hero = font_world_base * focal / hero;
         let line_fit = ((TARGET_FRAME_WIDTH_FRACTION * size.width) / (line_units * font_hero).max(1.0)).clamp(MIN_FIT_SCALE, 1.28);
         let font_world = font_world_base * line_fit * place.scale.sqrt();
@@ -838,6 +936,7 @@ pub fn draw(scene: &Scene<'_>, cache: &mut Cache, frame: &mut Frame, size: Size)
             font_px,
             opacity,
             active: active_idx == Some(index) && offset == 0,
+            metrics: line_metrics,
         });
     }
     views.sort_by(|a, b| b.depth.partial_cmp(&a.depth).unwrap_or(std::cmp::Ordering::Equal));
@@ -875,7 +974,7 @@ pub fn draw(scene: &Scene<'_>, cache: &mut Cache, frame: &mut Frame, size: Size)
         }
     }
     if let Some(view) = views.iter().find(|view| view.active) {
-        draw_translation(frame, view.line, size, scene, view.opacity);
+        draw_translation(frame, view.line, size, scene, view.opacity, cache);
     } else if active_idx.is_none() {
         // Paused before the first line: no lyric block yet, keep the background quiet.
     }
@@ -987,26 +1086,40 @@ fn draw_cloud_layer(
     }
 }
 
-fn draw_run(
-    frame: &mut Frame,
-    text: &str,
-    center_x: f32,
-    font_px: f32,
-    tint: iced_core::Color,
-) {
+fn draw_run(frame: &mut Frame, text: &str, left_x: f32, font_px: f32, tint: iced_core::Color) {
     if text.is_empty() {
         return;
     }
     frame.fill_text(Text {
         content: text.to_owned(),
-        position: Point::new(center_x, 0.0),
+        position: Point::new(left_x, 0.0),
         color: tint,
         size: font_px.into(),
         font: crate::BOLD,
-        align_x: Alignment::Center,
+        align_x: Alignment::Left,
         align_y: iced_core::alignment::Vertical::Center,
         shaping: iced_widget::text::Shaping::Advanced,
         ..Text::default()
+    });
+}
+
+fn draw_glow_char(frame: &mut Frame, ch: char, center_x: f32, font_px: f32, tint: iced_core::Color, scale: f32) {
+    let mut buffer = [0u8; 4];
+    let text = ch.encode_utf8(&mut buffer);
+    frame.with_save(|frame| {
+        frame.translate(Vector::new(center_x, 0.0));
+        frame.scale(scale);
+        frame.fill_text(Text {
+            content: text.to_owned(),
+            position: Point::new(0.0, 0.0),
+            color: tint,
+            size: font_px.into(),
+            font: crate::BOLD,
+            align_x: Alignment::Center,
+            align_y: iced_core::alignment::Vertical::Center,
+            shaping: iced_widget::text::Shaping::Advanced,
+            ..Text::default()
+        });
     });
 }
 
@@ -1019,7 +1132,10 @@ fn draw_active_text(
     glowc: Rgb,
 ) {
     let font_px = view.font_px;
-    let total: f32 = view.line.text.chars().map(char_advance).sum::<f32>() * font_px;
+    let metrics = &view.metrics;
+    let total = metrics.total * font_px;
+    let origin = -total * 0.5;
+    let text = view.line.text.as_str();
     let center = view.screen;
     let roll = view.roll;
     let opacity = view.opacity.clamp(0.0, 1.0);
@@ -1027,103 +1143,76 @@ fn draw_active_text(
         frame.translate(Vector::new(center.x, center.y));
         frame.rotate(-roll);
 
-        // Full-line soft halo separates the active row from the corridor behind it.
-        frame.with_save(|frame| {
-            frame.scale(1.045_f32);
-            draw_run(frame, &view.line.text, 0.0, font_px, color(glowc, 0.11 * opacity));
-        });
+        // Full-line warm underlay separates the active row from the corridor behind it. It stays
+        // on the exact measured glyph positions (no scaling), so it can never read as a ghost.
+        draw_run(frame, text, origin, font_px, color(glowc, 0.075 * opacity));
 
-        // Glow trail: the singing grapheme plus the short decaying trail after it finishes.
-        let mut glow = String::new();
-        let mut glow_center = 0.0f32;
-        let mut glow_weight = 0.0f32;
-        let mut glow_acc = 0.0f32;
-        let mut x = -total / 2.0;
-        for (idx, ch) in view.line.text.chars().enumerate() {
-            let advance = char_advance(ch) * font_px;
+        // The singing glyph and its short decaying trail glow one character at a time at the
+        // exact measured cell centre. Drawing the whole tail as one scaled string shifted its
+        // edges by up to a glyph width, which read as duplicated text on long CJK lines.
+        for (idx, (byte, ch)) in text.char_indices().enumerate() {
+            if ch.is_whitespace() {
+                continue;
+            }
             let (start, end) = timings.get(idx).copied().unwrap_or((view.line.start, view.line.end));
             let decay = if time >= start && time < end {
                 1.0
-            } else if time >= end && time - end < 0.85 {
-                let k = 1.0 - ((time - end) / 0.85) as f32;
+            } else if time >= end && time - end < 0.65 {
+                let k = 1.0 - ((time - end) / 0.65) as f32;
                 k * k
             } else {
                 0.0
             };
-            if decay > 0.02 && !ch.is_whitespace() {
-                glow.push(ch);
-                glow_center += (x + advance * 0.5) * decay;
-                glow_acc += decay;
-                glow_weight = glow_weight.max(decay);
-            } else if !glow.is_empty() {
-                let mid = glow_center / glow_acc.max(0.001);
-                let alpha = 0.55 * glow_weight * opacity;
-                frame.with_save(|frame| {
-                    frame.translate(Vector::new(mid, 0.0));
-                    frame.scale(1.07 + (time as f32 * 2.0).sin() * 0.015);
-                    draw_run(frame, &glow, 0.0, font_px, color(glowc, alpha));
-                });
-                glow.clear();
-                glow_center = 0.0;
-                glow_acc = 0.0;
-                glow_weight = 0.0;
+            if decay <= 0.02 {
+                continue;
             }
-            x += advance;
-        }
-        if !glow.is_empty() {
-            let mid = glow_center / glow_acc.max(0.001);
-            let alpha = 0.55 * glow_weight * opacity;
-            frame.with_save(|frame| {
-                frame.translate(Vector::new(mid, 0.0));
-                frame.scale(1.07 + (time as f32 * 2.0).sin() * 0.015);
-                draw_run(frame, &glow, 0.0, font_px, color(glowc, alpha));
-            });
+            let left = origin + metrics.starts.get(idx).copied().unwrap_or(0.0) * font_px;
+            let advance = metrics.ends.get(idx).copied().unwrap_or(0.0) * font_px - (left - origin);
+            let _ = byte;
+            let mid = left + advance.max(1.0) * 0.5;
+            let alpha = (0.22 + 0.16 * decay) * opacity;
+            let scale = 1.04 + 0.02 * decay + (time as f32 * 2.0).sin() * 0.006;
+            draw_glow_char(frame, ch, mid, font_px, color(glowc, alpha), scale);
         }
 
-        // Body runs: waiting (dim) / singing (accent) / sung (primary).
-        let mut run = String::new();
-        let mut run_state = 0u8;
-        let mut run_start = 0.0f32;
-        let mut run_units = 0.0f32;
-        let flush = |frame: &mut Frame, state: u8, run: &mut String, center_x: f32| {
-            if run.is_empty() {
-                return;
-            }
+        // Body runs: waiting (dim) / singing (accent) / sung (primary). Runs start at their
+        // measured left edge instead of being re-centred from an estimated advance, so adjacent
+        // runs stay on the shaped line's baseline grid.
+        let mut run_start_idx = 0usize;
+        let mut run_byte_start = 0usize;
+        let mut run_state: Option<u8> = None;
+        let draw_slice = |frame: &mut Frame, slice: &str, state: u8, left_x: f32| {
             let (tint, alpha) = match state {
                 1 => (glowc, 1.0),
                 2 => (scene.theme.primary, 0.94),
                 _ => (scene.theme.secondary, 0.50),
             };
-            draw_run(frame, run, center_x, font_px, color(tint, alpha * opacity));
-            run.clear();
+            draw_run(frame, slice, left_x, font_px, color(tint, alpha * opacity));
         };
-        let mut x = -total / 2.0;
-        for (idx, ch) in view.line.text.chars().enumerate() {
-            let advance = char_advance(ch) * font_px;
+        for (idx, (byte, _ch)) in text.char_indices().enumerate() {
             let (start, end) = timings.get(idx).copied().unwrap_or((view.line.start, view.line.end));
             let state = if time >= start && time < end { 1 } else if time >= end { 2 } else { 0 };
-            if state != run_state && !run.is_empty() {
-                flush(frame, run_state, &mut run, run_start + run_units * font_px * 0.5);
-                run_units = 0.0;
+            if run_state != Some(state) {
+                if let Some(previous) = run_state {
+                    let left = origin + metrics.starts.get(run_start_idx).copied().unwrap_or(0.0) * font_px;
+                    draw_slice(frame, &text[run_byte_start..byte], previous, left);
+                }
+                run_state = Some(state);
+                run_start_idx = idx;
+                run_byte_start = byte;
             }
-            if run.is_empty() {
-                run_state = state;
-                run_start = x;
-            }
-            run.push(ch);
-            run_units += char_advance(ch);
-            x += advance;
         }
-        if !run.is_empty() {
-            flush(frame, run_state, &mut run, run_start + run_units * font_px * 0.5);
+        if let Some(state) = run_state {
+            let left = origin + metrics.starts.get(run_start_idx).copied().unwrap_or(0.0) * font_px;
+            draw_slice(frame, &text[run_byte_start..], state, left);
         }
     });
 }
 
-fn draw_translation(frame: &mut Frame, line: &Line, size: Size, scene: &Scene<'_>, opacity: f32) {
+fn draw_translation(frame: &mut Frame, line: &Line, size: Size, scene: &Scene<'_>, opacity: f32, cache: &mut Cache) {
     let Some(translation) = line.translation.as_deref().filter(|text| !text.trim().is_empty()) else { return };
     let font_px = (size.width * 0.022).clamp(13.0, 22.0);
-    let content = crate::clamp_lines(translation, font_px, crate::BOLD, size.width * 0.84, 2);
+    let content = cache.translation(translation, font_px, size.width * 0.84);
     frame.fill_text(Text {
         content,
         position: Point::new(size.width * 0.5, size.height - font_px * 2.0),

@@ -215,7 +215,7 @@ internal fun MonetLyrics(bridge: FoliaBridge, playback: PlaybackSnapshot, dark: 
                             // 否则卡片会因为没有 ticker 而只剩背景。
                             it.update(source, playback, dark, if (isCandy || isHanabi) "monet" else settings.style,
                                 settings.value, settings.nebbia, rendering, viewport, rainbowPerChar,
-                                customBackground = showCustomBackground)
+                                customBackground = showCustomBackground, frameRate = settings.performanceFps)
                         })
                 }
             }
@@ -270,7 +270,7 @@ internal fun MonetLyrics(bridge: FoliaBridge, playback: PlaybackSnapshot, dark: 
  * camera at any time without waiting for GPU creation or a pending present. */
 internal class MonetView(context: Context, private val bridge: FoliaBridge) :
     TextureView(context), TextureView.SurfaceTextureListener {
-    private data class Scene(val song: ArtworkOwner?, val dark: Boolean, val playing: Boolean, val style: String, val options: MonetOptions, val nebbia: NebbiaOptions, val active: Boolean, val viewport: LyricsViewport, val customBackground: Boolean)
+    private data class Scene(val song: ArtworkOwner?, val dark: Boolean, val playing: Boolean, val style: String, val options: MonetOptions, val nebbia: NebbiaOptions, val active: Boolean, val viewport: LyricsViewport, val customBackground: Boolean, val frameRate: Int)
     private var requested: Scene? = null
     private var songGeneration = 0L
     private var serial = 0
@@ -309,7 +309,20 @@ internal class MonetView(context: Context, private val bridge: FoliaBridge) :
     private var queued = false
     private var delayed = false
     private var interactiveUntil = 0L
-    private val vsync = Choreographer.FrameCallback { render() }
+    private var lastPresentedVsyncNanos = 0L
+    private val vsync = Choreographer.FrameCallback { frameTimeNanos ->
+        val fps = resolveEffectiveFps(scene?.frameRate ?: 60)
+        val intervalNanos = 1_000_000_000L / fps
+        val previous = lastPresentedVsyncNanos
+        if (previous != 0L && frameTimeNanos - previous < intervalNanos - 1_000_000L) {
+            // Skip this vsync instead of postDelayed (which lands on uneven vsync boundaries).
+            queued = false
+            schedule(0)
+            return@FrameCallback
+        }
+        lastPresentedVsyncNanos = frameTimeNanos
+        render()
+    }
 
     private var startX = 0f
     private var startY = 0f
@@ -331,8 +344,8 @@ internal class MonetView(context: Context, private val bridge: FoliaBridge) :
         surfaceTextureListener = this
     }
 
-    fun update(owner: ArtworkOwner?, dark: Boolean, playing: Boolean, style: String, options: MonetOptions, nebbia: NebbiaOptions, active: Boolean, viewport: LyricsViewport, customBackground: Boolean = false) {
-        val next = Scene(owner, dark, playing, style, options, nebbia, active, viewport, customBackground)
+    fun update(owner: ArtworkOwner?, dark: Boolean, playing: Boolean, style: String, options: MonetOptions, nebbia: NebbiaOptions, active: Boolean, viewport: LyricsViewport, customBackground: Boolean = false, frameRate: Int = 60) {
+        val next = Scene(owner, dark, playing, style, options, nebbia, active, viewport, customBackground, frameRate.coerceIn(30, 120))
         if (requested == next || disposed) return
         if (requested?.song != owner) songGeneration++
         val generation = songGeneration
@@ -418,8 +431,19 @@ internal class MonetView(context: Context, private val bridge: FoliaBridge) :
     private fun stopSurface() {
         if (queued) clock.removeFrameCallback(vsync)
         queued = false
+        lastPresentedVsyncNanos = 0L
         ready = false
         detach()
+    }
+
+    private fun resolveEffectiveFps(requested: Int): Int {
+        val clamped = requested.coerceIn(30, 120)
+        val powerSave = try {
+            (context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager)?.isPowerSaveMode == true
+        } catch (_: Exception) {
+            false
+        }
+        return if (powerSave) minOf(clamped, 60) else clamped
     }
 
     private fun wake() {
@@ -513,10 +537,8 @@ internal class MonetView(context: Context, private val bridge: FoliaBridge) :
                 status == 0 -> 80L
                 status == 1 && !effectiveTickerReady -> 80L
                 !current.playing && SystemClock.uptimeMillis() > interactiveUntil -> 80L
-                // These two styles rebuild a full 3D/point-cloud canvas per frame. On a 60 Hz
-                // panel, a 16 ms delay after each frame lands on every second vsync: a steady 30 fps
-                // instead of a CPU-bound rollercoaster between 18 and 55 fps.
-                current.style == "cadenza" || current.style == "diorama" -> 16L
+                // Cadenza/Diorama now use the same vsync-driven scheduler as other styles;
+                // the selected performance frame rate caps work without postDelayed jitter.
                 else -> 0L
             })
         }
