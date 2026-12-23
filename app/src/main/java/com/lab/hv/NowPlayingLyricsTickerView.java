@@ -259,6 +259,8 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
    @Nullable
    private int[] monetRainbowPalette;
    private int monetRainbowBase;
+   @Nullable
+   private int[] monetLineOrdinalsCache;
    private boolean darkMode;
    private boolean hdrHighlightEnabled;
    private float hdrWhiteRatio;
@@ -878,8 +880,73 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
          return this.activeTextColor;
       }
       int[] palette = this.monetRainbowPalette;
-      int index = (this.monetRainbowBase + Math.max(0, sourceIndex)) % palette.length;
+      int[] starts = this.monetLineStartOrdinals();
+      int ordinal = sourceIndex >= 0 && sourceIndex < starts.length ? starts[sourceIndex] : 0;
+      int index = ((this.monetRainbowBase + ordinal) % palette.length + palette.length) % palette.length;
       return palette[index];
+   }
+
+   /** Palette index of the first visible glyph of a row; -1 when rainbow colouring is off. */
+   private int monetRowRainbowStart(int sourceIndex, int lineCodePointStart) {
+      if (!this.monetRainbowEnabled || this.monetRainbowPalette == null || this.monetRainbowPalette.length == 0) {
+         return -1;
+      }
+      int[] starts = this.monetLineStartOrdinals();
+      int ordinal = sourceIndex >= 0 && sourceIndex < starts.length ? starts[sourceIndex] : 0;
+      if (sourceIndex >= 0 && sourceIndex < this.timedLines.size() && lineCodePointStart > 0) {
+         ordinal += countVisibleCodePointsBefore(((TimedLine)this.timedLines.get(sourceIndex)).text, lineCodePointStart);
+      }
+      int length = this.monetRainbowPalette.length;
+      return ((this.monetRainbowBase + ordinal) % length + length) % length;
+   }
+
+   private static boolean isVisibleLyricCodePoint(int cp) {
+      return !Character.isWhitespace(cp) && !Character.isSpaceChar(cp);
+   }
+
+   private static int countVisibleLyricCodePoints(@Nullable String text) {
+      if (text == null || text.isEmpty()) return 0;
+      int count = 0;
+      for (int i = 0; i < text.length(); ) {
+         int cp = text.codePointAt(i);
+         if (isVisibleLyricCodePoint(cp)) ++count;
+         i += Character.charCount(cp);
+      }
+      return count;
+   }
+
+   private static int countVisibleCodePointsBefore(@Nullable String text, int codePointIndex) {
+      if (text == null || text.isEmpty() || codePointIndex <= 0) return 0;
+      int count = 0;
+      int seen = 0;
+      for (int i = 0; i < text.length() && seen < codePointIndex; ) {
+         int cp = text.codePointAt(i);
+         if (isVisibleLyricCodePoint(cp)) ++count;
+         i += Character.charCount(cp);
+         ++seen;
+      }
+      return count;
+   }
+
+   /** Visible character count before each timed line; index [size] holds the song total. */
+   private int[] monetLineStartOrdinals() {
+      int count = this.timedLines.size();
+      int[] cached = this.monetLineOrdinalsCache;
+      if (cached != null && cached.length == count + 1) {
+         return cached;
+      }
+      int[] starts = new int[count + 1];
+      int total = 0;
+      for (int i = 0; i < count; ++i) {
+         starts[i] = total;
+         TimedLine line = (TimedLine)this.timedLines.get(i);
+         if (!line.prepCountdown) {
+            total += countVisibleLyricCodePoints(line.text);
+         }
+      }
+      starts[count] = total;
+      this.monetLineOrdinalsCache = starts;
+      return starts;
    }
 
    /** Use the font sizes of the poster layout, in physical pixels, including its size setting. */
@@ -1129,6 +1196,7 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
       this.parsedForStage = parsed;
       if (this.stageLinesListener != null) this.stageLinesListener.run();
       this.timedLines.clear();
+      this.monetLineOrdinalsCache = null;
       this.timedNonLyricLines.clear();
       this.timedTranslations.clear();
       this.timedTranslationTimelines.clear();
@@ -5057,11 +5125,14 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
          float hdrProgress = useHdrHighlight ? this.resolveSourceHdrHighlightProgress(holder.sourceIndex) : 0.0F;
          float blurRadiusPx = this.resolveRowBlurRadiusPx(holder, allowBlur, collapsedSpan);
          if (holder.translation) {
+            holder.row.setRowRainbow(null, 0);
             long activeTranslationHdrColor = useHdrHighlight ? this.hdrHighlightTextColor(TRANSLATION_ALPHA, hdrProgress, this.hdrWhiteRatio) : 0L;
             holder.row.setRowVisualState(active, activeTranslationColor, inactiveTranslationColor, activeTranslationHdrColor, useHdrHighlight && hdrProgress > 0.001F, blurRadiusPx);
          } else {
             int rowMainColor = this.monetTextColorForSource(holder.sourceIndex);
             int activeMainRowColor = this.withColorAlpha(rowMainColor, 1.0F);
+            int rainbowStart = this.monetRowRainbowStart(holder.sourceIndex, holder.lineCodePointStart);
+            holder.row.setRowRainbow(rainbowStart >= 0 ? this.monetRainbowPalette : null, rainbowStart);
             long activeMainHdrColor = useHdrHighlight ? this.hdrHighlightTextColor(1.0F, hdrProgress, this.hdrWhiteRatio) : 0L;
             holder.row.setRowVisualState(active, activeMainRowColor, activeMainRowColor, activeMainHdrColor, useHdrHighlight && hdrProgress > 0.001F, blurRadiusPx);
          }
@@ -7148,6 +7219,12 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
       private boolean glyphViewsPrimed = false;
       private float currentBlurRadiusPx = 0.0F;
       private int currentSolidColor = -15066598;
+      @Nullable
+      private int[] rowRainbowPalette = null;
+      private int rowRainbowStart = 0;
+      private boolean rowRainbowActive = false;
+      @NonNull
+      private int[] codePointVisibleOrdinal = new int[0];
       private boolean currentUseHdrColor = false;
       private long currentHdrColor = 0L;
       @Nullable
@@ -7344,6 +7421,18 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
          this.usingGlyphViews = false;
          this.glyphViewsPrimed = false;
          this.rowCodePoints = rowText.codePoints().toArray();
+         int[] ordinals = this.ensureIntCapacity(this.codePointVisibleOrdinal, Math.max(1, this.rowCodePoints.length));
+         int visibleOrdinal = 0;
+         for (int i = 0; i < this.rowCodePoints.length; ++i) {
+            int cp = this.rowCodePoints[i];
+            boolean visible = !Character.isWhitespace(cp) && !Character.isSpaceChar(cp);
+            ordinals[i] = visibleOrdinal;
+            if (visible) ++visibleOrdinal;
+         }
+         this.codePointVisibleOrdinal = ordinals;
+         this.rowRainbowPalette = null;
+         this.rowRainbowActive = false;
+         this.rowRainbowStart = 0;
          this.visibleCharCount = this.rowCodePoints.length;
          this.visibleGlyphCount = 0;
          this.glyphRunKaraokeTimeline = null;
@@ -7823,6 +7912,28 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
          this.appliedGlyphSoftwareBlurRadiusPx = Float.NaN;
       }
 
+      void setRowRainbow(@Nullable int[] palette, int startIndex) {
+         if (palette == null || palette.length == 0) {
+            this.rowRainbowPalette = null;
+            this.rowRainbowActive = false;
+            this.rowRainbowStart = 0;
+            return;
+         }
+         this.rowRainbowPalette = palette;
+         this.rowRainbowActive = true;
+         this.rowRainbowStart = ((startIndex % palette.length) + palette.length) % palette.length;
+      }
+
+      private int resolveGlyphRainbowColor(int glyphIndex) {
+         int[] palette = this.rowRainbowPalette;
+         if (!this.rowRainbowActive || palette == null || palette.length == 0) {
+            return this.currentSolidColor;
+         }
+         int codePointStart = glyphIndex >= 0 && glyphIndex < this.glyphCodePointStart.length ? this.glyphCodePointStart[glyphIndex] : 0;
+         int ordinal = codePointStart >= 0 && codePointStart < this.codePointVisibleOrdinal.length ? this.codePointVisibleOrdinal[codePointStart] : 0;
+         return palette[(this.rowRainbowStart + ordinal) % palette.length];
+      }
+
       void setRowVisualState(boolean active, int activeColor, int inactiveColor, long activeHdrColor, boolean useActiveHdrColor, float blurRadiusPx) {
          this.karaokeMode = false;
          this.lastKaraokeTimeline = null;
@@ -7845,7 +7956,7 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
                if (this.currentUseHdrColor) {
                   glyph.setTextColorLong(this.currentHdrColor);
                } else {
-                  glyph.setTextColorInt(this.currentSolidColor);
+                  glyph.setTextColorInt(this.resolveGlyphRainbowColor(i));
                }
 
                glyph.setPresentationBlurRadiusPx(0.0F);
@@ -7963,11 +8074,18 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
          for(int i = 0; i < this.visibleGlyphCount && i < this.charViews.size(); ++i) {
             LyricGlyphRun glyph = (LyricGlyphRun)this.charViews.get(i);
             int runStart = i < this.glyphCodePointStart.length ? this.glyphCodePointStart[i] : i;
+            int glyphRevealedColor = revealedColor;
+            int glyphPendingColor = pendingColor;
+            if (this.rowRainbowActive && !useHdrHighlight) {
+               int rainbow = this.resolveGlyphRainbowColor(i);
+               glyphRevealedColor = (revealedColor & 0xFF000000) | (rainbow & 0x00FFFFFF);
+               glyphPendingColor = (pendingColor & 0xFF000000) | (rainbow & 0x00FFFFFF);
+            }
             if (runStart >= safeVisibleCount) {
                if (useHdrHighlight) {
                   glyph.setTextColorLong(revealedHdrColor);
                } else {
-                  glyph.setTextColorInt(revealedColor);
+                  glyph.setTextColorInt(glyphRevealedColor);
                }
 
                glyph.setTranslationY(0.0F);
@@ -7981,19 +8099,19 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
                   if (useHdrHighlight) {
                      glyph.setTextColorLong(pendingHdrColor);
                   } else {
-                     glyph.setTextColorInt(pendingColor);
+                     glyph.setTextColorInt(glyphPendingColor);
                   }
                } else if (localScanX >= glyph.getAdvanceWidthPx() + this.karaokeScanFeatherPx) {
                   if (useHdrHighlight) {
                      glyph.setTextColorLong(revealedHdrColor);
                   } else {
-                     glyph.setTextColorInt(revealedColor);
+                     glyph.setTextColorInt(glyphRevealedColor);
                   }
                } else {
                   if (useHdrHighlight) {
                      glyph.setTextRevealScanWindowLong(pendingHdrColor, revealedHdrColor, localScanX, this.karaokeScanFeatherPx);
                   } else {
-                     glyph.setTextRevealScanWindow(pendingColor, revealedColor, localScanX, this.karaokeScanFeatherPx);
+                     glyph.setTextRevealScanWindow(glyphPendingColor, glyphRevealedColor, localScanX, this.karaokeScanFeatherPx);
                   }
                }
 
@@ -8556,7 +8674,7 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
                   if (this.currentUseHdrColor) {
                      charView.setTextColorLong(this.currentHdrColor);
                   } else {
-                     charView.setTextColorInt(this.currentSolidColor);
+                     charView.setTextColorInt(this.resolveGlyphRainbowColor(i));
                   }
                } else if (charView.getVisibility() != 8) {
                   charView.setVisibility(8);

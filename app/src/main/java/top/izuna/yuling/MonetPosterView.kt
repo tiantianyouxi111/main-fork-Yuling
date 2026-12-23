@@ -24,9 +24,10 @@ private const val SEEK_DRIFT_MS = 700L
 
 /**
  * Rainbow lyric palette for the Monet style: red, orange, yellow, green, cyan, blue, purple.
- * Lines step through it in playback order. The cursor is kept per song and carried across song
- * changes with the previous song's line count, so the next song continues where it stopped
- * instead of restarting at red. Only the process keeps this state; a fresh launch starts at red.
+ * Every visible character of a line steps to the next colour, so a single line cycles through
+ * the whole palette. The cursor is kept per song and carried across song changes with the
+ * previous song's visible character count, so the next song continues where it stopped instead
+ * of restarting at red. Only the process keeps this state; a fresh launch starts at red.
  */
 internal object MonetRainbow {
     val palette: IntArray = intArrayOf(
@@ -47,12 +48,12 @@ internal object MonetRainbow {
 
     /** Base palette index for this song; advances the shared cursor the first time a song is seen. */
     @Synchronized
-    fun baseFor(owner: ArtworkOwner?, lineCount: Int): Int {
-        if (owner == null || lineCount <= 0) return 0
+    fun baseFor(owner: ArtworkOwner?, visibleGlyphCount: Int): Int {
+        if (owner == null || visibleGlyphCount <= 0) return 0
         val key = keyOf(owner)
         val seen = songs[key]
         if (seen != null) {
-            if (lastKey == key) next = (seen + lineCount) % palette.size
+            if (lastKey == key) next = (seen + visibleGlyphCount) % palette.size
             return seen
         }
         val base = next % palette.size
@@ -62,8 +63,20 @@ internal object MonetRainbow {
         }
         songs[key] = base
         lastKey = key
-        next = (base + lineCount) % palette.size
+        next = (base + visibleGlyphCount) % palette.size
         return base
+    }
+
+    /** Counts the characters that are actually drawn: same rule as the ticker's glyph colours. */
+    fun visibleGlyphCount(text: String): Int {
+        var count = 0
+        var i = 0
+        while (i < text.length) {
+            val cp = text.codePointAt(i)
+            if (!Character.isWhitespace(cp) && !Character.isSpaceChar(cp)) count++
+            i += Character.charCount(cp)
+        }
+        return count
     }
 }
 
@@ -181,7 +194,7 @@ internal class MonetPosterView(context: Context, bridge: FoliaBridge) : FrameLay
     private fun replaceRows(lines: List<MonetTickerLine>) {
         resetTicker()
         if (lines.isEmpty()) return
-        rainbowBase = MonetRainbow.baseFor(owner, lines.size)
+        rainbowBase = MonetRainbow.baseFor(owner, lines.sumOf { MonetRainbow.visibleGlyphCount(it.text) })
         val prepareStarted = android.os.SystemClock.uptimeMillis()
         android.util.Log.i("FoliaLyrics", "Preparing ${lines.size} received lyric lines")
         // Keep the original row pools, spring chain and parse executor across songs.
