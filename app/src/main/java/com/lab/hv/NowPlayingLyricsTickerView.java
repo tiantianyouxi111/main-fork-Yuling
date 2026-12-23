@@ -859,11 +859,14 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
    }
 
    /**
-    * Rainbow lyric colouring for the Monet style. Only the line being sung is coloured: its
-    * unsung characters step through the palette from baseIndex (per character when perChar,
-    * otherwise the whole line shares one colour), and each sung character turns back into the
-    * default text colour. Every other line stays on the default palette, and consecutive songs
-    * continue where the previous one stopped.
+    * Rainbow lyric colouring for the Monet style. Unreached lines and unreached characters are
+    * white; colour only arrives as playback reaches it.
+    * <ul>
+    *   <li>perChar: each character turns to the next palette hue as the karaoke scan reaches it.</li>
+    *   <li>!perChar (line by line): the whole active line shares one hue from baseIndex and turns
+    *       white once the next line becomes active.</li>
+    * </ul>
+    * Consecutive songs continue where the previous one stopped.
     */
    public void setMonetRainbow(boolean enabled, @Nullable int[] palette, int baseIndex, boolean perChar) {
       boolean nextEnabled = enabled && palette != null && palette.length > 0;
@@ -881,15 +884,9 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
       this.refreshRowColors();
    }
 
-   private int monetTextColorForSource(int sourceIndex) {
-      if (!this.monetRainbowEnabled || this.monetRainbowPalette == null || this.monetRainbowPalette.length == 0) {
-         return this.activeTextColor;
-      }
-      int[] palette = this.monetRainbowPalette;
-      int[] starts = this.monetLineStartOrdinals();
-      int ordinal = sourceIndex >= 0 && sourceIndex < starts.length ? starts[sourceIndex] : 0;
-      int index = ((this.monetRainbowBase + ordinal) % palette.length + palette.length) % palette.length;
-      return palette[index];
+   /** Default lyric text colour: pure white while Monet rainbow is on, theme ink otherwise. */
+   private int monetBaseTextColor() {
+      return this.monetRainbowEnabled ? 0xFFFFFFFF : this.activeTextColor;
    }
 
    /** Palette index of the first visible glyph of a row; -1 when rainbow colouring is off. */
@@ -5116,10 +5113,11 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
 
    private void refreshRowColors() {
       this.clearCachedKaraokeHighlightState();
-      int activeMainColor = this.withColorAlpha(this.activeTextColor, 1.0F);
-      int activeTranslationColor = this.withColorAlpha(this.activeTextColor, TRANSLATION_ALPHA);
-      int inactiveMainColor = this.withColorAlpha(this.activeTextColor, 1.0F);
-      int inactiveTranslationColor = this.withColorAlpha(this.activeTextColor, TRANSLATION_ALPHA);
+      int baseTextColor = this.monetBaseTextColor();
+      int activeMainColor = this.withColorAlpha(baseTextColor, 1.0F);
+      int activeTranslationColor = this.withColorAlpha(baseTextColor, TRANSLATION_ALPHA);
+      int inactiveMainColor = this.withColorAlpha(baseTextColor, 1.0F);
+      int inactiveTranslationColor = this.withColorAlpha(baseTextColor, TRANSLATION_ALPHA);
       boolean useHdrHighlight = this.shouldUseHdrHighlightColors();
       boolean allowBlur = !this.disableBlurForCurrentContent && this.lyricsDepthBlurEnabled && !this.forceDisableRowBlur && !this.manualScrollNoBlur && !this.progressScrubbingActive;
       long renderPositionMs = this.resolveRenderPositionMs();
@@ -5383,16 +5381,17 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
                float hdrProgress = useHdrHighlight ? this.resolveSourceHdrHighlightProgress(sourceIndex) : 0.0F;
                boolean useSourceHdrHighlight = useHdrHighlight && hdrProgress > 0.001F;
                if (mainTimeline != null) {
-                  int pendingBase = (sourceIndex == this.visualSourceIndex) ? this.monetTextColorForSource(sourceIndex) : this.activeTextColor;
-                  int activeColor = this.withColorAlpha(this.activeTextColor, 1.0F);
-                  int pendingColor = this.withColorAlpha(pendingBase, KARAOKE_STANDBY_ALPHA);
+                  int baseText = this.monetBaseTextColor();
+                  int activeColor = this.withColorAlpha(baseText, 1.0F);
+                  int pendingColor = this.withColorAlpha(baseText, KARAOKE_STANDBY_ALPHA);
                   this.applyKaraokeTimelineToRows(group.firstMainRowIndex, group.mainRowCount, false, mainTimeline, highlightPositionMs, liftPositionMs, activeColor, pendingColor, useSourceHdrHighlight, this.hdrHighlightTextColor(1.0F, hdrProgress, this.hdrWhiteRatio), this.hdrHighlightTextColor(KARAOKE_STANDBY_ALPHA, hdrProgress, 1.0F));
                }
 
                if (this.translationVisible && translationTimeline != null && group.firstTranslationRowIndex >= 0 && group.translationRowCount > 0) {
                   float pendingTranslationAlpha = KARAOKE_STANDBY_ALPHA * TRANSLATION_ALPHA;
-                  int activeColor = this.withColorAlpha(this.activeTextColor, TRANSLATION_ALPHA);
-                  int pendingColor = this.withColorAlpha(this.activeTextColor, pendingTranslationAlpha);
+                  int baseText = this.monetBaseTextColor();
+                  int activeColor = this.withColorAlpha(baseText, TRANSLATION_ALPHA);
+                  int pendingColor = this.withColorAlpha(baseText, pendingTranslationAlpha);
                   this.applyKaraokeTimelineToRows(group.firstTranslationRowIndex, group.translationRowCount, true, translationTimeline, highlightPositionMs, liftPositionMs, activeColor, pendingColor, useSourceHdrHighlight, this.hdrHighlightTextColor(TRANSLATION_ALPHA, hdrProgress, this.hdrWhiteRatio), this.hdrHighlightTextColor(pendingTranslationAlpha, hdrProgress, 1.0F));
                }
 
@@ -8090,9 +8089,15 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
             int glyphRevealedColor = revealedColor;
             int glyphPendingColor = pendingColor;
             if (this.rowRainbowActive && !useHdrHighlight) {
-               // Sung characters fall back to the default text colour; unsung ones keep the hue.
                int rainbow = this.resolveGlyphRainbowColor(i);
-               glyphPendingColor = (pendingColor & 0xFF000000) | (rainbow & 0x00FFFFFF);
+               if (this.rowRainbowPerChar) {
+                  // Per-character: a character is white until the scan reaches it, then turns to its hue.
+                  glyphRevealedColor = (revealedColor & 0xFF000000) | (rainbow & 0x00FFFFFF);
+               } else {
+                  // Line by line: the active line keeps one hue and turns white only when it ends.
+                  glyphRevealedColor = (revealedColor & 0xFF000000) | (rainbow & 0x00FFFFFF);
+                  glyphPendingColor = (pendingColor & 0xFF000000) | (rainbow & 0x00FFFFFF);
+               }
             }
             if (runStart >= safeVisibleCount) {
                if (useHdrHighlight) {
