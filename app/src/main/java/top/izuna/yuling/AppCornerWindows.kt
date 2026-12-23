@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.drawscope.*
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.IntOffset
@@ -36,7 +37,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import kotlin.math.*
 
 @Composable
-internal fun AppCornerWindows(bridge: FoliaBridge,playerInFront: Boolean,player: @Composable ()->Unit,modifier: Modifier = Modifier,content: @Composable ()->Unit) {
+internal fun AppCornerWindows(bridge: FoliaBridge,playback: PlaybackSnapshot,onTogglePlay: () -> Unit,playerInFront: Boolean,player: @Composable ()->Unit,modifier: Modifier = Modifier,content: @Composable ()->Unit) {
     val app = FoliaApp.from(LocalContext.current)
     app.appearanceVersion
     val context = LocalContext.current
@@ -83,6 +84,11 @@ internal fun AppCornerWindows(bridge: FoliaBridge,playerInFront: Boolean,player:
         )
     }
     val viewport = LocalLyricsViewport.current
+    // Mirror the bottom-left lyrics-settings dock so the stage transport stays balanced.
+    val stageFooterBottom = if (viewport.landscape) 0f else MusicBarDockBottom.value + CORNER_BUTTON_DIAMETER
+    val stagePlaying = playback.state == TransportState.PLAYING ||
+        (playback.loading && playback.state != TransportState.PAUSED)
+    val stageHasTrack = playback.queueLength > 0
     // Keep absolute anchors alive across viewport changes; the attached gear reads
     // the very same card pose as MusicBar, so it cannot lag behind a second animator.
     val leftAnchor=rustTravel(viewport.left+10f,14.0,viewport.left+10f)
@@ -246,6 +252,26 @@ internal fun AppCornerWindows(bridge: FoliaBridge,playerInFront: Boolean,player:
                     val s = size.width / 24f
                     scale(s, s, Offset.Zero) { drawSceneGlyph(SceneGlyph.Back, backInk) }
                 }
+            }
+            val playLabel = if (stagePlaying) "暂停" else "播放"
+            Box(Modifier.absoluteOffset {
+                    IntOffset(
+                        (viewport.width - viewport.right - MusicBarDockSide.value - CORNER_BUTTON_DIAMETER).dp.roundToPx(),
+                        (viewport.height - viewport.bottom - stageFooterBottom - CORNER_BUTTON_DIAMETER).dp.roundToPx(),
+                    )
+                }.zIndex(.6f).size(CORNER_BUTTON_DIAMETER.dp)
+                .clip(CircleShape)
+                .frostedBackdrop(frost, dark)
+                .springPress()
+                .clickable(enabled = stageHasTrack, role = Role.Button, onClickLabel = playLabel) { onTogglePlay() },
+                contentAlignment = Alignment.Center) {
+                Image(
+                    painterResource(if (stagePlaying) R.drawable.salam_transport_play else R.drawable.salam_transport_pause),
+                    contentDescription = playLabel,
+                    modifier = Modifier.size(22.dp),
+                    colorFilter = ColorFilter.tint(backInk),
+                    alpha = if (stageHasTrack) 1f else .35f,
+                )
             }
         }
         // One unified search bubble: rests as the top-centre pill on home (both orientations)
