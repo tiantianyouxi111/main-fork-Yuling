@@ -483,17 +483,8 @@ impl Poster {
             {
                 self.renderer.draw_geometry(geometry);
             }
-            let atmosphere = folia_render::Program::<()>::new(folia_render::Atmosphere {
-                time: time as f32,
-                grain: 0.04,
-                vignette: 0.,
-                glow_center: [0.; 2],
-                glow_radius: [0.; 2],
-                glow_rgb: [0.; 3],
-                glow_alpha: 0.,
-            });
-            let pass = iced_widget::shader::Program::draw(&atmosphere, &(), mouse::Cursor::Unavailable, bounds);
-            iced_wgpu::primitive::Renderer::draw_primitive(&mut self.renderer, bounds, pass);
+            // The Rust lyric canvas covers the full frame; skip the extra full-screen grain shader
+            // pass on low-end tablets and just clear to the theme background.
             self.renderer.present(
                 Some(folia_visualizer::color(theme.background, 1.)),
                 self.config.format,

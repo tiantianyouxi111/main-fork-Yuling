@@ -1,19 +1,23 @@
-// Diorama (镜台): lyric lines staged as luminous blocks along a winding 3D corridor. The camera
-// trails the current line with per-line cinematic moves, while formation cubes, guide rails and
-// dust motes sit on different depth planes and fade into the fog.
+// Diorama (镜台): lyric lines staged along a winding 3D corridor, lit by point-cloud formations.
 //
-// Derived from `folia-android/src/components/visualizer/diorama` (whycfawa) and the tuning defaults
-// in `folia-major` (chthollyphile). The original is a React Three Fiber scene; this port keeps its
-// path geometry, placement rules, depth window, shot language and colour layering on an iced canvas
-// with a small software perspective projection.
+// Derived from `folia-android/src/components/visualizer/diorama` (whycfawa) and the default scene
+// constants/formations in `folia-major` (chthollyphile). The original is a React Three Fiber scene;
+// this port keeps its path, camera shots, per-shot point-cloud formations, depth window, fog, and
+// per-unit sung colouring on an iced canvas.
+//
+// Performance notes for low-end tablets (e.g. MatePad SE): the scene avoids per-point render items.
+// All points of one formation layer share a single `Path`/draw call, neighbor text is drawn as one
+// run per line, and the active line is grouped into sung / singing / waiting runs instead of one
+// shaped paragraph per glyph. Camera/projection math stays allocation-free per frame.
 
 use std::f32::consts::{PI, TAU};
 
 use folia_core::{Line, Rgb};
-use iced_core::{Point, Size, Vector, border::Radius};
-use iced_widget::canvas::{Fill, Frame, Path, Stroke, Text, gradient};
+use iced_core::{Point, Rectangle, Size, Vector};
+use iced_widget::canvas::{Fill, Frame, Path, Text};
 use iced_widget::text::Alignment;
 
+use crate::styles::monet::{Raster, raster_line};
 use crate::{Scene, color};
 
 const STEP_DISTANCE: f32 = 8.0;
@@ -28,10 +32,10 @@ const DIST_AMP: f32 = 0.5;
 const TEXT_OFFSET_R: f32 = 1.8;
 const TEXT_OFFSET_U: f32 = 1.2;
 const TEXT_ROLL: f32 = 0.2;
-const TEXT_YAW: f32 = 0.16;
 const TEXT_LOOK: f32 = 1.1;
 const LINE_FONT_SIZE: f32 = 0.62;
-const MIN_FIT_SCALE: f32 = 0.28;
+const MIN_FIT_SCALE: f32 = 0.10;
+const TARGET_FRAME_WIDTH_FRACTION: f32 = 0.68;
 const FOG_NEAR: f32 = 12.0;
 const FOG_FAR: f32 = 30.0;
 const LINES_BEHIND: usize = 2;
@@ -99,7 +103,6 @@ struct Placement {
     offset_u: f32,
     scale: f32,
     roll: f32,
-    yaw: f32,
     look_r: f32,
 }
 
@@ -110,20 +113,103 @@ struct Shot {
     back: f32,
 }
 
+#[derive(Clone, Copy)]
+struct CloudPoint {
+    r: f32,
+    u: f32,
+    d: f32,
+    slot: u8,
+    size: f32,
+    phase: f32,
+}
+
 #[derive(Default)]
 pub struct Cache {
-    key: Option<(usize, u64)>,
+    path_key: Option<(usize, u64)>,
     frames: Vec<Station>,
+    cloud_key: Option<(usize, u64)>,
+    clouds: Vec<Option<Vec<CloudPoint>>>,
+    timing_key: Option<(u64, u64, usize)>,
+    timings: Vec<(f64, f64)>,
+    raster_key: Option<(usize, u64)>,
+    rasters: Vec<RasterEntry>,
+}
+
+struct RasterEntry {
+    line_start: u64,
+    px: u32,
+    tint: u32,
+    raster: Raster,
 }
 
 impl Cache {
     fn path(&mut self, count: usize, seed: u64) -> &[Station] {
         let key = (count, seed);
-        if self.key != Some(key) {
+        if self.path_key != Some(key) || self.frames.len() != count {
             self.frames = build_path(count, seed);
-            self.key = Some(key);
+            self.path_key = Some(key);
         }
         &self.frames
+    }
+
+    fn prepare_clouds(&mut self, count: usize, seed: u64) {
+        let key = (count, seed);
+        if self.cloud_key != Some(key) || self.clouds.len() != count {
+            self.clouds = vec![None; count];
+            self.cloud_key = Some(key);
+        }
+    }
+
+    fn cloud(&mut self, index: usize, seed: u64) -> &[CloudPoint] {
+        if self.clouds[index].is_none() {
+            let place = placement(index, seed);
+            self.clouds[index] = Some(build_cloud(index, seed, place));
+        }
+        self.clouds[index].as_deref().unwrap_or(&[])
+    }
+
+    fn prepare_rasters(&mut self, count: usize, seed: u64) {
+        let key = (count, seed);
+        if self.raster_key != Some(key) {
+            self.rasters.clear();
+            self.raster_key = Some(key);
+        }
+    }
+
+    fn neighbor_raster(&mut self, line: &Line, px: f32, tint: Rgb) -> Option<&Raster> {
+        // Quantise to 4 px buckets and let the GPU image scale cover the camera's continuous
+        // perspective change. Neighbor planes in the original are rasterised textures too.
+        let bucket = ((px / 4.0).round() * 4.0).clamp(6.0, 120.0);
+        let tint_key = (u32::from(tint.r) << 16) | (u32::from(tint.g) << 8) | u32::from(tint.b);
+        let start = line.start.to_bits();
+        let px_key = bucket.to_bits();
+        if !self.rasters.iter().any(|entry| entry.line_start == start && entry.px == px_key && entry.tint == tint_key) {
+            let c = iced_core::Color::from_rgb8(tint.r, tint.g, tint.b);
+            if let Some(raster) = raster_line(&line.text, bucket, c) {
+                if self.rasters.len() >= 28 {
+                    self.rasters.remove(0);
+                }
+                self.rasters.push(RasterEntry { line_start: start, px: px_key, tint: tint_key, raster });
+            }
+        }
+        self.rasters
+            .iter()
+            .find(|entry| entry.line_start == start && entry.px == px_key && entry.tint == tint_key)
+            .map(|entry| &entry.raster)
+    }
+
+    fn timings(&mut self, line: &Line) -> &[(f64, f64)] {
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        for byte in line.text.bytes() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        let key = (line.start.to_bits(), hash, line.text.len());
+        if self.timing_key != Some(key) {
+            self.timings = char_timings(line);
+            self.timing_key = Some(key);
+        }
+        &self.timings
     }
 }
 
@@ -188,8 +274,28 @@ fn placement(index: usize, base: u64) -> Placement {
         offset_u: wander_u * TEXT_OFFSET_U,
         scale: 0.82 + seeded_unit(base.wrapping_add(i * 11 + 5)) * 0.46,
         roll: (seeded_unit(base.wrapping_add(i * 11 + 6)) - 0.5) * 2.0 * TEXT_ROLL,
-        yaw: (seeded_unit(base.wrapping_add(i * 11 + 7)) - 0.5) * 2.0 * TEXT_YAW,
         look_r: (seeded_unit(base.wrapping_add(i * 11 + 8)) - 0.5) * 2.0 * TEXT_LOOK,
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ShotKind {
+    PushIn,
+    PullBack,
+    Orbit,
+    Track,
+    Crane,
+    Swell,
+}
+
+fn shot_kind(index: usize, base: u64) -> ShotKind {
+    match (base.wrapping_add(index as u64 * 7 + 3)) % 6 {
+        0 => ShotKind::PushIn,
+        1 => ShotKind::PullBack,
+        2 => ShotKind::Orbit,
+        3 => ShotKind::Track,
+        4 => ShotKind::Crane,
+        _ => ShotKind::Swell,
     }
 }
 
@@ -204,22 +310,21 @@ fn smoothstep(t: f32) -> f32 {
 }
 
 fn shot_offset(index: usize, base: u64, progress: f32, hero: f32, lift: f32, move_scale: f32) -> Shot {
-    let kind = ((base.wrapping_add(index as u64 * 7 + 3)) % 6) as u8;
     let e = ease_in_out(progress);
     let dir = if seeded_unit(base.wrapping_add(index as u64 * 31 + 5)) > 0.5 { 1.0 } else { -1.0 };
-    let (right, up, back) = match kind {
-        0 => (0.0, lift * (1.2 - 0.5 * e) + 0.15, hero * (1.5 - 0.8 * e)),
-        1 => (0.0, lift + 1.7 * e, hero * (0.85 + 1.15 * e)),
-        2 => {
+    let (right, up, back) = match shot_kind(index, base) {
+        ShotKind::PushIn => (0.0, lift * (1.2 - 0.5 * e) + 0.15, hero * (1.28 - 0.43 * e)),
+        ShotKind::PullBack => (0.0, lift + 1.7 * e, hero * (0.85 + 1.15 * e)),
+        ShotKind::Orbit => {
             let theta = dir * 0.55 * (2.0 * e - 1.0);
             (hero * theta.sin(), lift + 0.4, hero * theta.cos())
         }
-        3 => (dir * hero * 0.34 * (PI * progress.clamp(0.0, 1.0)).sin(), lift + 0.12, hero * 1.06),
-        4 => {
+        ShotKind::Track => (dir * hero * 0.34 * (PI * progress.clamp(0.0, 1.0)).sin(), lift + 0.12, hero * 1.06),
+        ShotKind::Crane => {
             let (from, to) = if dir > 0.0 { (-1.5, 2.4) } else { (2.4, -1.4) };
             (0.0, from + (to - from) * e, hero * 1.05)
         }
-        _ => {
+        ShotKind::Swell => {
             let arc = (PI * e).sin();
             (0.0, lift + 0.55 * arc, hero * (1.15 - 0.25 * arc))
         }
@@ -229,6 +334,271 @@ fn shot_offset(index: usize, base: u64, progress: f32, hero: f32, lift: f32, mov
         up: lift + (up - lift) * move_scale,
         back: hero + (back - hero) * move_scale,
     }
+}
+
+#[derive(Clone, Copy)]
+enum CloudShape {
+    Box,
+    Sphere,
+    Cone,
+    Torus,
+}
+
+#[derive(Clone, Copy)]
+struct CloudSpec {
+    shape: CloudShape,
+    r: f32,
+    u: f32,
+    d: f32,
+    scale: f32,
+    stretch: f32,
+    slot: u8,
+}
+
+fn cloud_spec(shape: CloudShape, r: f32, u: f32, d: f32, scale: f32, stretch: f32, slot: u8) -> CloudSpec {
+    CloudSpec { shape, r, u, d, scale, stretch, slot }
+}
+
+/// Mirror of the original `buildFormation` shot families: gate pillars for a push-in, a balanced
+/// reveal for a pull-back, an orbit of beads, a receding colonnade, overhead arch, and totems.
+fn cloud_specs(index: usize, base: u64) -> Vec<CloudSpec> {
+    let salt = base.wrapping_add(index as u64 * 97);
+    let rnd = |k: u64| seeded_unit(salt.wrapping_add(k));
+    let mut specs = Vec::with_capacity(8);
+    match shot_kind(index, base) {
+        ShotKind::PushIn => {
+            let gate = 4.3 + rnd(1) * 0.5;
+            for (idx, side) in [-1.0f32, 1.0].into_iter().enumerate() {
+                let k = idx as u64;
+                specs.push(cloud_spec(
+                    CloudShape::Box,
+                    side * gate,
+                    -0.6,
+                    0.5 + rnd(k) * 0.5,
+                    0.55 + rnd(2 + k) * 0.2,
+                    2.8 + rnd(6 + k) * 0.8,
+                    k as u8,
+                ));
+                specs.push(cloud_spec(
+                    CloudShape::Box,
+                    side * (gate + 1.6),
+                    0.6,
+                    4.5 + rnd(3 + k) * 2.0,
+                    0.7 + rnd(4 + k) * 0.3,
+                    3.4,
+                    1 - k as u8,
+                ));
+            }
+        }
+        ShotKind::PullBack => {
+            for side in [-1.0f32, 1.0] {
+                specs.push(cloud_spec(
+                    CloudShape::Sphere,
+                    side * (5.8 + rnd(9) * 0.5),
+                    1.25,
+                    6.8 + rnd(11),
+                    1.25 + rnd(12) * 0.25,
+                    1.0,
+                    if side < 0.0 { 0 } else { 1 },
+                ));
+            }
+            for j in 0..2u64 {
+                let shape = if j == 0 { CloudShape::Box } else { CloudShape::Cone };
+                let jf = j as f32;
+                for side in [-1.0f32, 1.0] {
+                    specs.push(cloud_spec(
+                        shape,
+                        side * (4.4 + jf * 1.15),
+                        -1.4 + jf * 2.2,
+                        2.2 + jf * 2.1,
+                        0.58 + rnd(j * 4) * 0.18,
+                        if j == 0 { 1.5 } else { 1.0 },
+                        if j == 0 { 1 } else { 0 },
+                    ));
+                }
+            }
+        }
+        ShotKind::Orbit => {
+            let count = 6u64;
+            let radius = 4.4 + rnd(1) * 0.6;
+            for j in 0..count {
+                let a = j as f32 / count as f32 * TAU + rnd(2) * 0.6;
+                let shape = if j == 0 { CloudShape::Torus } else { CloudShape::Sphere };
+                specs.push(cloud_spec(
+                    shape,
+                    a.cos() * radius,
+                    a.sin() * radius,
+                    0.6 + rnd(10 + j) * 1.4,
+                    0.42 + rnd(20 + j) * 0.32,
+                    1.0,
+                    (j % 2) as u8,
+                ));
+            }
+        }
+        ShotKind::Track => {
+            for si in 0..2u64 {
+                let side = if si == 0 { -1.0f32 } else { 1.0 };
+                for j in 0..3u64 {
+                    specs.push(cloud_spec(
+                        CloudShape::Box,
+                        side * (4.2 + rnd(si * 5 + j) * 0.4),
+                        -0.4 + (rnd(si * 7 + j) - 0.5) * 0.6,
+                        0.5 + j as f32 * 2.4,
+                        0.5 + rnd(si * 3 + j) * 0.15,
+                        2.6 + rnd(si + j) * 0.6,
+                        ((si + j) % 2) as u8,
+                    ));
+                }
+            }
+        }
+        ShotKind::Crane => {
+            let count = 5u64;
+            let radius = 3.6 + rnd(1) * 0.5;
+            for j in 0..count {
+                let a = PI * (0.15 + 0.7 * j as f32 / (count - 1) as f32);
+                specs.push(cloud_spec(
+                    CloudShape::Box,
+                    a.cos() * radius,
+                    a.sin().abs() * radius + 1.2,
+                    0.6 + rnd(30 + j) * 0.8,
+                    0.45 + rnd(40 + j) * 0.25,
+                    1.4,
+                    (j % 2) as u8,
+                ));
+            }
+        }
+        ShotKind::Swell => {
+            let lat = 4.2 + rnd(2) * 0.5;
+            for j in 0..2u64 {
+                let jf = j as f32;
+                for side in [-1.0f32, 1.0] {
+                    specs.push(cloud_spec(
+                        CloudShape::Box,
+                        side * lat,
+                        -1.5 + jf * 2.1,
+                        1.0 + jf * 1.2,
+                        0.48 - jf * 0.06,
+                        1.45,
+                        (j % 2) as u8,
+                    ));
+                }
+            }
+            for side in [-1.0f32, 1.0] {
+                specs.push(cloud_spec(CloudShape::Sphere, side * lat, 2.65, 3.4, 0.5, 1.0, 0));
+            }
+        }
+    }
+    // A clear belt around the lyric row, same intent as the original `enforceTextClearance`.
+    for (i, spec) in specs.iter_mut().enumerate() {
+        let radius = spec.scale * spec.stretch.max(0.55) * 1.1;
+        if spec.r.abs() - radius < 5.2 && spec.u.abs() - radius < 1.4 {
+            let side = if spec.r == 0.0 { if i % 2 == 0 { 1.0 } else { -1.0 } } else { spec.r.signum() };
+            spec.r = side * (5.2 + radius + 0.35);
+        }
+        let distance = spec.r.hypot(spec.u);
+        let minimum = 2.8 + radius;
+        if distance < minimum {
+            let angle = if distance > 0.001 { spec.u.atan2(spec.r) } else { if i % 2 == 0 { 0.5 } else { -0.5 } };
+            spec.r = angle.cos() * minimum;
+            spec.u = angle.sin() * minimum;
+        }
+    }
+    specs
+}
+
+fn build_cloud(index: usize, base: u64, place: Placement) -> Vec<CloudPoint> {
+    let specs = cloud_specs(index, base);
+    let mut points = Vec::with_capacity(specs.len() * 12);
+    let salt = base.wrapping_add(index as u64 * 131);
+    let mut counter = 0u64;
+    let mut push = |points: &mut Vec<CloudPoint>, lr: f32, lu: f32, ld: f32, slot: u8, scale: f32| {
+        let k = salt.wrapping_add(counter * 17 + 3);
+        counter += 1;
+        let size = (0.72 + seeded_unit(k) * 0.55) * scale;
+        points.push(CloudPoint {
+            r: place.offset_r + lr,
+            u: place.offset_u + lu,
+            d: (ld + 0.6).max(0.25),
+            slot: slot % 3,
+            size,
+            phase: seeded_unit(k.wrapping_add(7)) * TAU,
+        });
+    };
+    for spec in specs {
+        let s = spec.scale;
+        match spec.shape {
+            CloudShape::Sphere => {
+                let n = 40;
+                for i in 0..n {
+                    let k = i as f32;
+                    let y = 1.0 - 2.0 * (k + 0.5) / n as f32;
+                    let radial = (1.0 - y * y).max(0.0).sqrt();
+                    let a = k * 2.399_963 + s;
+                    push(&mut points, spec.r + radial * a.cos() * s, spec.u + y * s * spec.stretch, spec.d + radial * a.sin() * s, spec.slot, 1.0);
+                }
+            }
+            CloudShape::Torus => {
+                let n = 36;
+                let tube = s * 0.20;
+                for i in 0..n {
+                    let a = i as f32 / n as f32 * TAU;
+                    let b = a * 2.0;
+                    let ring = s + tube * b.cos();
+                    push(&mut points, spec.r + ring * a.cos(), spec.u + tube * b.sin(), spec.d + ring * a.sin(), spec.slot, 1.2);
+                }
+            }
+            CloudShape::Box => {
+                let hx = s * 0.5;
+                let hy = s * 0.5 * spec.stretch;
+                let hz = s * 0.5;
+                let corners = [
+                    (-1.0, -1.0, -1.0), (1.0, -1.0, -1.0), (1.0, 1.0, -1.0), (-1.0, 1.0, -1.0),
+                    (-1.0, -1.0, 1.0), (1.0, -1.0, 1.0), (1.0, 1.0, 1.0), (-1.0, 1.0, 1.0),
+                ];
+                for c in corners {
+                    push(&mut points, spec.r + c.0 * hx, spec.u + c.1 * hy, spec.d + c.2 * hz, spec.slot, 0.9);
+                }
+                // Intermediate points along every box edge make a pillar read as a point lattice
+                // instead of eight isolated corners.
+                for (a, b) in [
+                    (0, 1), (1, 2), (2, 3), (3, 0),
+                    (4, 5), (5, 6), (6, 7), (7, 4),
+                    (0, 4), (1, 5), (2, 6), (3, 7),
+                ] {
+                    let ca = corners[a];
+                    let cb = corners[b];
+                    for t in [0.25f32, 0.5, 0.75] {
+                        let mix = |p: f32, q: f32| p + (q - p) * t;
+                        push(
+                            &mut points,
+                            spec.r + mix(ca.0, cb.0) * hx,
+                            spec.u + mix(ca.1, cb.1) * hy,
+                            spec.d + mix(ca.2, cb.2) * hz,
+                            spec.slot,
+                            0.82,
+                        );
+                    }
+                }
+            }
+            CloudShape::Cone => {
+                let n = 36;
+                for i in 0..n {
+                    let frac = i as f32 / (n - 1) as f32;
+                    let a = i as f32 * 2.2 + s;
+                    let radius = s * 0.55 * (1.0 - frac * 0.76);
+                    push(
+                        &mut points,
+                        spec.r + a.cos() * radius,
+                        spec.u + (frac - 0.5) * s * 1.45 * spec.stretch,
+                        spec.d + a.sin() * radius,
+                        spec.slot,
+                        0.9,
+                    );
+                }
+            }
+        }
+    }
+    points
 }
 
 fn char_advance(ch: char) -> f32 {
@@ -306,10 +676,6 @@ fn char_timings(line: &Line) -> Vec<(f64, f64)> {
     out
 }
 
-fn luminance(rgb: Rgb) -> f32 {
-    (0.2126 * f32::from(rgb.r) + 0.7152 * f32::from(rgb.g) + 0.0722 * f32::from(rgb.b)) / 255.0
-}
-
 struct Camera {
     pos: V3,
     right: V3,
@@ -338,10 +704,6 @@ struct View<'a> {
     index: usize,
     offset: i32,
     station: Station,
-    center: V3,
-    placement: Placement,
-    font_world: f32,
-    width_world: f32,
     roll: f32,
     depth: f32,
     screen: Point,
@@ -354,30 +716,27 @@ pub fn draw(scene: &Scene<'_>, cache: &mut Cache, frame: &mut Frame, size: Size)
     if size.width < 2.0 || size.height < 2.0 {
         return;
     }
-    let dark = luminance(scene.theme.background) < 0.5;
-    let edge = if dark { Rgb::hex(0x7dd3fc) } else { Rgb::hex(0x4338ca) };
-    let glowc = if dark { Rgb::hex(0xc4b5fd) } else { Rgb::hex(0x7c3aed) };
-    let face = if dark { Rgb::hex(0x121826) } else { Rgb::hex(0xffffff) };
+    let face = scene.theme.background;
+    let glowc = scene.theme.accent;
+    let edge = scene.theme.primary;
+    let dim = scene.theme.secondary;
     let time = scene.time as f32;
     let energy = (scene.audio.power / 255.0).clamp(0.0, 1.0);
     let bass = (scene.audio.bass / 255.0).clamp(0.0, 1.0);
+    let _ = bass;
 
-    // A soft vertical wash gives the corridor a lit centre without hard concentric bands.
-    let wash = gradient::Linear::new(Point::new(0.0, size.height * 0.10), Point::new(0.0, size.height * 0.90))
-        .add_stop(0.0, color(scene.theme.background, 1.0))
-        .add_stop(0.48, color(scene.theme.background.mix(glowc, if dark { 0.11 } else { 0.06 }), 1.0))
-        .add_stop(1.0, color(scene.theme.background, 1.0));
-    frame.fill_rectangle(Point::ORIGIN, size, Fill::from(wash));
+    frame.fill_rectangle(Point::ORIGIN, size, Fill::from(color(face, 1.0)));
     let min_side = size.width.min(size.height);
-    let _ = (energy, min_side);
 
     let lines = &scene.lyrics.lines;
     if lines.is_empty() {
-        draw_empty(frame, size, time, face, edge, glowc, bass);
+        draw_empty(frame, size, time, dim, edge, glowc);
         return;
     }
 
     let seed = hash_seed(scene.seed);
+    cache.prepare_clouds(lines.len(), seed);
+    cache.prepare_rasters(lines.len(), seed);
     let path = cache.path(lines.len(), seed);
     let active_idx = lines.partition_point(|line| line.start <= scene.time).checked_sub(1);
     let focus = active_idx.unwrap_or(0).min(lines.len() - 1);
@@ -398,16 +757,14 @@ pub fn draw(scene: &Scene<'_>, cache: &mut Cache, frame: &mut Frame, size: Size)
     let units = text_units(&focus_line.text).max(0.3);
     let font_world_base = LINE_FONT_SIZE * scene.font_scale.clamp(0.55, 1.7);
     let font_at_hero = font_world_base * focal / hero;
-    let target_fraction = if size.width < size.height { 0.52 } else { 0.64 };
-    let fit = ((target_fraction * size.width) / (units * font_at_hero).max(1.0)).clamp(MIN_FIT_SCALE, 1.28);
-    let focus_font_world = font_world_base * fit * focus_place.scale;
+    let fit = ((TARGET_FRAME_WIDTH_FRACTION * size.width) / (units * font_at_hero).max(1.0)).clamp(MIN_FIT_SCALE, 1.28);
+    let focus_font_world = font_world_base * fit * focus_place.scale.sqrt();
     let focus_width_world = units * focus_font_world;
     let aspect = size.width / size.height;
     let visible_half = hero * (FOV_Y * 0.5).tan() * aspect * SAFE_FRAME;
-    let truck = resolve_truck(progress, focus_width_world, visible_half) * hold;
+    let truck = resolve_truck(progress, focus_width_world, visible_half) * hold * 0.55;
     let mut base = base_frame.local(focus_place.offset_r + truck, focus_place.offset_u, 0.0);
 
-    // Ease the camera corridor crossing at a line change instead of snapping one full step.
     if active_idx.is_some() && focus > 0 && scene.time - focus_line.start < 0.55 {
         let prev = path[focus - 1];
         let prev_place = placement(focus - 1, seed);
@@ -437,10 +794,9 @@ pub fn draw(scene: &Scene<'_>, cache: &mut Cache, frame: &mut Frame, size: Size)
     let cam_up = cam_right.cross(cam_forward).norm();
     let camera = Camera { pos: cam_pos, right: cam_right, up: cam_up, forward: cam_forward, focal, width: size.width, height: size.height };
 
-    draw_motes(frame, &camera, &path[focus], focus, seed, time, energy, scene, glowc);
-    draw_rails(frame, &camera, path, focus, seed, edge, glowc);
+    draw_motes(frame, &camera, &path[focus], focus, seed, time, energy, dim);
 
-    let mut views: Vec<View<'_>> = Vec::new();
+    let mut views: Vec<View<'_>> = Vec::with_capacity(LINES_BEHIND + LINES_AHEAD + 1);
     let start = focus.saturating_sub(LINES_BEHIND);
     let end = (focus + LINES_AHEAD).min(lines.len() - 1);
     for index in start..=end {
@@ -449,20 +805,18 @@ pub fn draw(scene: &Scene<'_>, cache: &mut Cache, frame: &mut Frame, size: Size)
         let place = placement(index, seed);
         let line_units = text_units(&line.text).max(0.3);
         let font_hero = font_world_base * focal / hero;
-        let target_fraction = if size.width < size.height { 0.52 } else { 0.64 };
-        let line_fit = ((target_fraction * size.width) / (line_units * font_hero).max(1.0)).clamp(MIN_FIT_SCALE, 1.28);
-        let font_world = font_world_base * line_fit * place.scale;
-        let width_world = line_units * font_world;
+        let line_fit = ((TARGET_FRAME_WIDTH_FRACTION * size.width) / (line_units * font_hero).max(1.0)).clamp(MIN_FIT_SCALE, 1.28);
+        let font_world = font_world_base * line_fit * place.scale.sqrt();
         let center = station.local(place.offset_r, place.offset_u, 0.0);
         let Some((screen, depth, scale)) = camera.project(center) else { continue };
         let offset = index as i32 - focus as i32;
         let base_opacity = match offset {
             0 => 1.0,
-            -1 => 0.30,
-            -2 => 0.10,
-            1 => 0.34,
-            2 => 0.16,
-            3 => 0.06,
+            -1 => 0.24,
+            -2 => 0.08,
+            1 => 0.18,
+            2 => 0.09,
+            3 => 0.035,
             _ => 0.0,
         };
         let fog = ((FOG_FAR - depth) / (FOG_FAR - FOG_NEAR)).clamp(0.0, 1.0);
@@ -478,10 +832,6 @@ pub fn draw(scene: &Scene<'_>, cache: &mut Cache, frame: &mut Frame, size: Size)
             index,
             offset,
             station,
-            center,
-            placement: place,
-            font_world,
-            width_world,
             roll: place.roll,
             depth,
             screen,
@@ -492,45 +842,71 @@ pub fn draw(scene: &Scene<'_>, cache: &mut Cache, frame: &mut Frame, size: Size)
     }
     views.sort_by(|a, b| b.depth.partial_cmp(&a.depth).unwrap_or(std::cmp::Ordering::Equal));
 
-    // Formation cubes around each mounted station, on the same depth planes as their lyric blocks.
+    // Point-cloud formations sit behind the lyric planes. One path per colour layer and view keeps
+    // draw calls bounded even though each cloud contains dozens of points.
     for view in &views {
-        draw_formations(frame, &camera, view, seed, time, energy, bass, face, edge, glowc);
-    }
-    // Slab faces first, then text, so the text never gets covered by a nearer neighbour's slab.
-    for view in &views {
-        draw_slab(frame, &camera, view, scene, face, edge, glowc, time, energy);
+        let fog = ((FOG_FAR - view.depth) / (FOG_FAR - FOG_NEAR)).clamp(0.0, 1.0);
+        let base = if view.active { 0.86 } else { (0.66 * view.opacity.sqrt()).clamp(0.0, 0.54) };
+        let clouds = cache.cloud(view.index, seed);
+        let stride = if view.active { 1 } else { 2 };
+        draw_cloud_layer(frame, &camera, view.station, clouds, 0, time, energy, edge, base * fog, stride);
+        draw_cloud_layer(frame, &camera, view.station, clouds, 1, time, energy, glowc, base * fog * 0.92, stride);
     }
     for view in &views {
         if view.active {
-            draw_active_text(frame, view, scene, scene.time, glowc);
+            let timings = cache.timings(view.line);
+            draw_active_text(frame, view, scene, scene.time, timings, glowc);
         } else {
-            draw_neighbor_text(frame, view, scene);
+            let tint = if view.offset < 0 { edge } else { dim };
+            let alpha = view.opacity.clamp(0.0, 1.0) * if view.offset < 0 { 0.76 } else { 0.72 };
+            if let Some(raster) = cache.neighbor_raster(view.line, view.font_px, tint) {
+                let handle = raster.handle.clone();
+                let width = raster.width;
+                let height = raster.height;
+                frame.with_save(|frame| {
+                    frame.translate(Vector::new(view.screen.x, view.screen.y));
+                    frame.rotate(-view.roll);
+                    frame.draw_image(
+                        Rectangle::new(Point::new(-width * 0.5, -height * 0.5), Size::new(width, height)),
+                        iced_widget::canvas::Image::new(handle).opacity(alpha),
+                    );
+                });
+            }
         }
     }
     if let Some(view) = views.iter().find(|view| view.active) {
-        if let Some(translation) = view.line.translation.as_deref().filter(|text| !text.trim().is_empty()) {
-            draw_translation(frame, view, translation, size, scene);
-        }
+        draw_translation(frame, view.line, size, scene, view.opacity);
+    } else if active_idx.is_none() {
+        // Paused before the first line: no lyric block yet, keep the background quiet.
     }
 }
 
-fn draw_empty(frame: &mut Frame, size: Size, time: f32, face: Rgb, edge: Rgb, glowc: Rgb, bass: f32) {
+
+fn push_dot(builder: &mut iced_widget::canvas::path::Builder, center: Point, radius: f32) {
+    let r = radius.max(0.4);
+    let d = r * 0.92;
+    builder.move_to(Point::new(center.x, center.y - r));
+    builder.line_to(Point::new(center.x + d, center.y));
+    builder.line_to(Point::new(center.x, center.y + r));
+    builder.line_to(Point::new(center.x - d, center.y));
+    builder.close();
+}
+
+fn draw_empty(frame: &mut Frame, size: Size, time: f32, dim: Rgb, edge: Rgb, glowc: Rgb) {
     let center = Point::new(size.width * 0.5, size.height * 0.47);
     let side = size.width.min(size.height);
-    for i in 0..9u64 {
-        let angle = i as f32 * 0.7 + time * 0.12;
-        let radius = side * (0.12 + seeded_unit(i + 2) * 0.28);
-        let x = center.x + angle.cos() * radius;
-        let y = center.y + angle.sin() * radius * 0.55;
-        let block = side * (0.016 + seeded_unit(i + 9) * 0.022) * (1.0 + bass * 0.18);
-        let rect = iced_core::Rectangle::new(Point::new(x - block, y - block), Size::new(block * 2.0, block * 2.0));
-        frame.fill(&Path::rounded_rectangle(rect.position(), rect.size(), 2.5.into()), color(face, 0.55));
-        frame.stroke(
-            &Path::rounded_rectangle(rect.position(), rect.size(), 2.5.into()),
-            Stroke::default().with_width(1.0).with_color(color(edge, 0.28)),
-        );
-    }
-    frame.fill(&Path::circle(center, side * 0.06), color(glowc, 0.06));
+    let path = Path::new(|builder| {
+        for i in 0..9u64 {
+            let angle = i as f32 * 0.7 + time * 0.12;
+            let radius = side * (0.12 + seeded_unit(i + 2) * 0.28);
+            let x = center.x + angle.cos() * radius;
+            let y = center.y + angle.sin() * radius * 0.55;
+            let block = side * (0.008 + seeded_unit(i + 9) * 0.012);
+            builder.circle(Point::new(x, y), block);
+        }
+    });
+    frame.fill(&path, color(edge.mix(dim, 0.4), 0.32));
+    frame.fill(&Path::circle(center, side * 0.06), color(glowc, 0.05));
 }
 
 fn draw_motes(
@@ -541,401 +917,222 @@ fn draw_motes(
     seed: u64,
     time: f32,
     energy: f32,
-    scene: &Scene<'_>,
-    glowc: Rgb,
+    dim: Rgb,
 ) {
-    let count = 86u64;
-    for i in 0..count {
-        let hash = seed.wrapping_add(i * 97 + focus as u64 * 41);
-        let r1 = seeded_unit(hash + 1);
-        let r2 = seeded_unit(hash + 2);
-        let r3 = seeded_unit(hash + 3);
-        let r4 = seeded_unit(hash + 4);
-        let ahead = -4.0 + r3 * 25.0;
-        let sway = (time * (0.15 + r4 * 0.25) + r1 * TAU).sin() * 0.25 * (1.0 + energy * 0.5);
-        let right = (r1 - 0.5) * 6.4 + sway;
-        let up = (r2 - 0.5) * 4.2 + (time * 0.12 + r4 * TAU).cos() * 0.18;
-        let point = station.local(right, up, ahead);
-        let Some((screen, depth, scale)) = camera.project(point) else { continue };
-        if depth < 1.0 || depth > FOG_FAR {
-            continue;
-        }
-        let fog = ((FOG_FAR - depth) / (FOG_FAR - FOG_NEAR)).clamp(0.0, 1.0);
-        let twinkle = 0.55 + 0.45 * (time * (0.6 + r4) + r1 * TAU).sin();
-        let radius = (0.8 + r4 * 1.6) * fog * scale.clamp(0.7, 1.5);
-        let tint = scene.theme.secondary.mix(glowc, 0.55);
-        frame.fill(&Path::circle(screen, radius), color(tint, 0.16 + 0.28 * twinkle * fog + energy * 0.08));
-    }
-}
-
-fn draw_rails(frame: &mut Frame, camera: &Camera, path: &[Station], focus: usize, _seed: u64, edge: Rgb, glowc: Rgb) {
-    let start = focus.saturating_sub(6);
-    let end = (focus + 7).min(path.len() - 1);
-    for rail in [-1.0f32, 0.0, 1.0] {
-        let mut points: Vec<Point> = Vec::new();
-        for station in &path[start..=end] {
-            let lateral = rail * 1.85;
-            let vertical = if rail == 0.0 { -1.15 } else { 1.05 + rail * 0.15 };
-            let point = station.local(lateral, vertical, 0.0);
-            if let Some((screen, depth, _)) = camera.project(point) {
-                if depth > 0.6 && depth < FOG_FAR {
-                    points.push(screen);
-                }
+    let count = 48u64;
+    let path = Path::new(|builder| {
+        for i in 0..count {
+            let hash = seed.wrapping_add(i * 97 + focus as u64 * 41);
+            let r1 = seeded_unit(hash + 1);
+            let r2 = seeded_unit(hash + 2);
+            let r3 = seeded_unit(hash + 3);
+            let r4 = seeded_unit(hash + 4);
+            let ahead = -4.0 + r3 * 25.0;
+            let sway = (time * (0.15 + r4 * 0.25) + r1 * TAU).sin() * 0.25 * (1.0 + energy * 0.5);
+            let right = (r1 - 0.5) * 6.4 + sway;
+            let up = (r2 - 0.5) * 4.2 + (time * 0.12 + r4 * TAU).cos() * 0.18;
+            let point = station.local(right, up, ahead);
+            let Some((screen, depth, scale)) = camera.project(point) else { continue };
+            if depth < 1.0 || depth > FOG_FAR {
+                continue;
+            }
+            let fog = ((FOG_FAR - depth) / (FOG_FAR - FOG_NEAR)).clamp(0.0, 1.0);
+            let radius = (0.75 + r4 * 1.2) * fog * scale.clamp(0.5, 1.2);
+            if radius > 0.35 {
+                push_dot(builder, screen, radius);
             }
         }
-        if points.len() < 2 {
-            continue;
-        }
-        let path_shape = Path::new(|builder| {
-            builder.move_to(points[0]);
-            for point in &points[1..] {
-                builder.line_to(*point);
-            }
-        });
-        let tint = if rail == 0.0 { glowc } else { edge };
-        frame.stroke(
-            &path_shape,
-            Stroke::default().with_width(if rail == 0.0 { 1.6 } else { 1.0 }).with_color(color(tint, if rail == 0.0 { 0.22 } else { 0.14 })),
-        );
-    }
+    });
+    frame.fill(&path, color(dim, 0.20 + energy * 0.08));
 }
 
-fn draw_cube(
+#[allow(clippy::too_many_arguments)]
+fn draw_cloud_layer(
     frame: &mut Frame,
     camera: &Camera,
-    center: V3,
-    right: V3,
-    up: V3,
-    forward: V3,
-    half: f32,
-    face: Rgb,
-    edge: Rgb,
+    station: Station,
+    points: &[CloudPoint],
+    slot: u8,
+    time: f32,
+    energy: f32,
+    tint: Rgb,
     alpha: f32,
-    time: f32,
-    spin: f32,
+    stride: usize,
 ) {
-    let c = spin.cos();
-    let s = spin.sin();
-    let ax = right.mul(c).add(forward.mul(s)).norm();
-    let az = forward.mul(c).sub(right.mul(s)).norm();
-    let corners = [
-        center.sub(ax.mul(half)).sub(up.mul(half)).sub(az.mul(half)),
-        center.add(ax.mul(half)).sub(up.mul(half)).sub(az.mul(half)),
-        center.add(ax.mul(half)).add(up.mul(half)).sub(az.mul(half)),
-        center.sub(ax.mul(half)).add(up.mul(half)).sub(az.mul(half)),
-        center.sub(ax.mul(half)).sub(up.mul(half)).add(az.mul(half)),
-        center.add(ax.mul(half)).sub(up.mul(half)).add(az.mul(half)),
-        center.add(ax.mul(half)).add(up.mul(half)).add(az.mul(half)),
-        center.sub(ax.mul(half)).add(up.mul(half)).add(az.mul(half)),
-    ];
-    let faces: [([usize; 4], V3); 6] = [
-        ([0, 1, 2, 3], az.mul(-1.0)),
-        ([4, 5, 6, 7], az),
-        ([0, 1, 5, 4], up.mul(-1.0)),
-        ([3, 2, 6, 7], up),
-        ([0, 3, 7, 4], ax.mul(-1.0)),
-        ([1, 2, 6, 5], ax),
-    ];
-    let mut projected = [None; 8];
-    for (i, corner) in corners.iter().enumerate() {
-        projected[i] = camera.project(*corner);
-    }
-    for (face_indices, normal) in faces {
-        let face_center = corners[face_indices[0]]
-            .add(corners[face_indices[2]])
-            .mul(0.5);
-        if normal.dot(camera.pos.sub(face_center)) <= 0.0 {
-            continue;
-        }
-        let points: Vec<Point> = face_indices.iter().filter_map(|index| projected[*index].map(|(p, _, _)| p)).collect();
-        if points.len() < 4 {
-            continue;
-        }
-        let depth = camera.project(face_center).map_or(0.0, |(_, d, _)| d);
-        let fog = ((FOG_FAR - depth) / (FOG_FAR - FOG_NEAR)).clamp(0.0, 1.0);
-        let shade = 0.72 + 0.28 * normal.dot(camera.forward).abs();
-        let quad = Path::new(|builder| {
-            builder.move_to(points[0]);
-            for point in &points[1..] {
-                builder.line_to(*point);
-            }
-            builder.close();
-        });
-        let _ = time;
-        frame.fill(&quad, color(face.mix(edge, 0.16), alpha * fog * shade));
-        frame.stroke(&quad, Stroke::default().with_width(1.0).with_color(color(edge, alpha * fog * 0.55)));
-    }
-}
-
-fn draw_formations(
-    frame: &mut Frame,
-    camera: &Camera,
-    view: &View<'_>,
-    seed: u64,
-    time: f32,
-    energy: f32,
-    bass: f32,
-    face: Rgb,
-    edge: Rgb,
-    glowc: Rgb,
-) {
-    let station = view.station;
-    let index = view.index;
-    let strength = if view.active { 1.0 } else { 0.45 };
-    let alpha = ((if view.active { 0.40 } else { 0.18 }) * view.opacity.sqrt() * strength).clamp(0.0, 0.42);
-    if alpha <= 0.015 {
+    if alpha <= 0.012 || points.is_empty() {
         return;
     }
-    // Rings of small cubes around each lyric station: the core "blocks at different depths" motif.
-    let count = if view.active { 8 } else { 4 };
-    let phase = seeded_unit(seed.wrapping_add(index as u64 * 19 + 7)) * TAU;
-    let radius = if view.active { 2.15 + bass * 0.25 } else { 2.45 };
-    for k in 0..count {
-        let theta = phase + k as f32 / count as f32 * TAU + time * (0.18 + energy * 0.12) * if k % 2 == 0 { 1.0 } else { -0.7 };
-        let right = theta.cos() * radius;
-        let up = theta.sin() * radius * 0.62;
-        let ahead = (k as f32 / count as f32 - 0.5) * 2.2 + (time * 0.4 + k as f32).sin() * 0.12;
-        let center = station.local(right, up, ahead);
-        let size = (0.13 + seeded_unit(seed.wrapping_add(index as u64 * 23 + k as u64)) * 0.14) * (1.0 + energy * 0.16);
-        let spin = time * 0.35 + k as f32 * 0.8;
-        draw_cube(
-            frame,
-            camera,
-            center,
-            station.right,
-            station.up,
-            station.forward,
-            size,
-            face.mix(if view.active { glowc } else { edge }, 0.22),
-            if view.active { edge } else { glowc },
-            alpha,
-            time,
-            spin,
-        );
-    }
-    // Two loose "diorama" slabs beside the line, staggered on depth so parallax is obvious.
-    for k in 0..(if view.active { 2u64 } else { 0u64 }) {
-        let right = -(view.placement.offset_r.signum()).max(0.2) * (2.6 + k as f32 * 1.5);
-        let up = -1.1 + k as f32 * 1.6 + (time * 0.3 + k as f32).sin() * 0.15;
-        let ahead = 0.8 + k as f32 * 1.4;
-        let center = station.local(right + view.placement.offset_r, up + view.placement.offset_u, ahead);
-        let size = 0.20 + seeded_unit(seed.wrapping_add(index as u64 * 29 + k)) * 0.16;
-        draw_cube(
-            frame,
-            camera,
-            center,
-            station.right,
-            station.up,
-            station.forward,
-            size,
-            face,
-            edge,
-            alpha * 0.8,
-            time,
-            time * 0.2 + k as f32,
-        );
-    }
-    // A small accent block right on the camera side of the active line, like a floating marker.
-    if view.active {
-        let center = station.local(view.placement.offset_r - view.width_world * 0.5 - 0.35, 0.55, -0.5);
-        draw_cube(frame, camera, center, station.right, station.up, station.forward, 0.11 + bass * 0.025, glowc, edge, 0.38, time, time * 0.5);
+    let mut drew = false;
+    let path = Path::new(|builder| {
+        for (i, point) in points.iter().enumerate() {
+            if point.slot != slot || (stride > 1 && !i.is_multiple_of(stride)) {
+                continue;
+            }
+            let breath = 1.0 + energy * 0.045 + (time * 0.6 + point.phase).sin() * 0.02;
+            let r = point.r * breath;
+            let u = point.u * breath + (time * 0.32 + point.phase * 1.7).sin() * 0.045;
+            let world = station.local(r, u, point.d);
+            let Some((screen, depth, scale)) = camera.project(world) else { continue };
+            if depth <= 0.6 || depth >= FOG_FAR {
+                continue;
+            }
+            let fog = ((FOG_FAR - depth) / (FOG_FAR - FOG_NEAR)).clamp(0.0, 1.0);
+            let radius = (point.size * 0.036 * scale).clamp(1.0, 3.6) * (0.65 + fog * 0.35);
+            push_dot(builder, screen, radius);
+            drew = true;
+        }
+    });
+    if drew {
+        frame.fill(&path, color(tint, alpha));
     }
 }
 
-fn draw_slab(
+fn draw_run(
     frame: &mut Frame,
-    camera: &Camera,
+    text: &str,
+    center_x: f32,
+    font_px: f32,
+    tint: iced_core::Color,
+) {
+    if text.is_empty() {
+        return;
+    }
+    frame.fill_text(Text {
+        content: text.to_owned(),
+        position: Point::new(center_x, 0.0),
+        color: tint,
+        size: font_px.into(),
+        font: crate::BOLD,
+        align_x: Alignment::Center,
+        align_y: iced_core::alignment::Vertical::Center,
+        shaping: iced_widget::text::Shaping::Advanced,
+        ..Text::default()
+    });
+}
+
+fn draw_active_text(
+    frame: &mut Frame,
     view: &View<'_>,
     scene: &Scene<'_>,
-    face: Rgb,
-    edge: Rgb,
+    time: f64,
+    timings: &[(f64, f64)],
     glowc: Rgb,
-    time: f32,
-    energy: f32,
 ) {
-    let roll = view.placement.roll;
-    let yaw = view.placement.yaw;
-    let cr = view.station.right.mul(roll.cos()).add(view.station.up.mul(roll.sin())).add(view.station.forward.mul(yaw * 0.35));
-    let cu = view.station.up.mul(roll.cos()).sub(view.station.right.mul(roll.sin()));
-    let cf = view.station.forward;
-    let half_w = view.width_world * 0.56 + view.font_world * 0.24;
-    let half_h = view.font_world * 0.86;
-    let thickness = view.font_world * 0.13;
-    let corners = |center: V3| {
-        [
-            center.sub(cr.mul(half_w)).sub(cu.mul(half_h)),
-            center.add(cr.mul(half_w)).sub(cu.mul(half_h)),
-            center.add(cr.mul(half_w)).add(cu.mul(half_h)),
-            center.sub(cr.mul(half_w)).add(cu.mul(half_h)),
-        ]
-    };
-    let front = corners(view.center);
-    let back = corners(view.center.add(cf.mul(thickness)));
-    let projected = |arr: [V3; 4]| -> Option<Vec<Point>> {
-        arr.iter().map(|p| camera.project(*p).map(|(s, _, _)| s)).collect()
-    };
-    let (Some(front), Some(back)) = (projected(front), projected(back)) else { return };
-    let depth = view.depth;
-    let fog = ((FOG_FAR - depth) / (FOG_FAR - FOG_NEAR)).clamp(0.0, 1.0);
-    let alpha = view.opacity;
-    if alpha <= 0.02 {
-        return;
-    }
-    let polygon = |points: &[Point]| {
-        Path::new(|builder| {
-            builder.move_to(points[0]);
-            for point in &points[1..] {
-                builder.line_to(*point);
-            }
-            builder.close();
-        })
-    };
-    // Back plate, slightly offset along the station normal, gives the slab visible thickness.
-    frame.fill(&polygon(&back), color(face.mix(scene.theme.background, 0.45), alpha * fog * 0.24));
-    let front_tint = face.mix(if view.active { glowc } else { edge }, if view.active { 0.07 } else { 0.04 });
-    frame.fill(&polygon(&front), color(front_tint, alpha * fog * (if view.active { 0.44 } else { 0.26 })));
-    frame.stroke(
-        &polygon(&front),
-        Stroke::default().with_width(if view.active { 1.4 } else { 0.9 }).with_color(color(if view.active { edge } else { edge.mix(glowc, 0.4) }, alpha * fog * if view.active { 0.72 } else { 0.28 })),
-    );
-    if view.active {
-        // Bright underline along the bottom edge and a thin top-edge catchlight.
-        let bottom = [front[0], front[1]];
-        let bottom_path = Path::new(|builder| {
-            builder.move_to(bottom[0]);
-            builder.line_to(bottom[1]);
-        });
-        let pulse = 0.62 + 0.20 * (time * 1.8).sin() + energy * 0.16;
-        frame.stroke(&bottom_path, Stroke::default().with_width(2.2).with_color(color(glowc, alpha * fog * pulse)));
-        let top = [front[3], front[2]];
-        let top_path = Path::new(|builder| {
-            builder.move_to(top[0]);
-            builder.line_to(top[1]);
-        });
-        frame.stroke(&top_path, Stroke::default().with_width(1.0).with_color(color(edge, alpha * fog * 0.35)));
-    }
-    // A soft ground shadow below the active block (screen-space ellipse approximation).
-    if view.active {
-        let shadow_y = view.screen.y + view.font_px * 1.05;
-        let shadow_rx = (view.font_px * view.line.text.chars().count() as f32 * 0.30).clamp(18.0, 150.0);
-        let shadow = Path::circle(Point::new(view.screen.x, shadow_y), shadow_rx * 0.5);
-        frame.fill(&shadow, color(scene.theme.background.mix(glowc, 0.15), 0.18));
-    }
-}
-
-fn draw_glow_glyph(frame: &mut Frame, text: &str, x: f32, y: f32, px: f32, tint: iced_core::Color, alpha: f32) {
-    if text.trim().is_empty() {
-        return;
-    }
-    for spread in [1.06f32, 0.98] {
-        frame.fill_text(Text {
-            content: text.to_owned(),
-            position: Point::new(x, y),
-            color: iced_core::Color { a: alpha, ..tint },
-            size: (px * spread).into(),
-            font: crate::BOLD,
-            align_x: Alignment::Center,
-            align_y: iced_core::alignment::Vertical::Center,
-            shaping: iced_widget::text::Shaping::Advanced,
-            ..Text::default()
-        });
-    }
-}
-
-fn draw_active_text(frame: &mut Frame, view: &View<'_>, scene: &Scene<'_>, time: f64, glowc: Rgb) {
-    let timings = char_timings(view.line);
     let font_px = view.font_px;
     let total: f32 = view.line.text.chars().map(char_advance).sum::<f32>() * font_px;
     let center = view.screen;
     let roll = view.roll;
     let opacity = view.opacity.clamp(0.0, 1.0);
-    let glow_tint = color(glowc, 1.0);
     frame.with_save(|frame| {
         frame.translate(Vector::new(center.x, center.y));
         frame.rotate(-roll);
+
+        // Full-line soft halo separates the active row from the corridor behind it.
+        frame.with_save(|frame| {
+            frame.scale(1.045_f32);
+            draw_run(frame, &view.line.text, 0.0, font_px, color(glowc, 0.11 * opacity));
+        });
+
+        // Glow trail: the singing grapheme plus the short decaying trail after it finishes.
+        let mut glow = String::new();
+        let mut glow_center = 0.0f32;
+        let mut glow_weight = 0.0f32;
+        let mut glow_acc = 0.0f32;
         let mut x = -total / 2.0;
         for (idx, ch) in view.line.text.chars().enumerate() {
             let advance = char_advance(ch) * font_px;
             let (start, end) = timings.get(idx).copied().unwrap_or((view.line.start, view.line.end));
-            let singing = time >= start && time < end;
-            let sung = time >= end;
-            if !ch.is_whitespace() {
-                let mut piece = String::new();
-                piece.push(ch);
-                if singing {
-                    let halo_center = Point::new(x + advance * 0.5, 0.0);
-                    frame.fill(&Path::circle(halo_center, font_px * 0.58), color(glowc, 0.12 * opacity));
-                    draw_glow_glyph(frame, &piece, x + advance * 0.5, 0.0, font_px, glow_tint, 0.24 * opacity);
-                }
-                let (tint, alpha) = if singing {
-                    (glowc, 1.0)
-                } else if sung {
-                    (scene.theme.primary, 0.94)
-                } else {
-                    (scene.theme.secondary, 0.62)
-                };
-                frame.fill_text(Text {
-                    content: piece,
-                    position: Point::new(x + advance * 0.5, 0.0),
-                    color: color(tint, alpha * opacity),
-                    size: font_px.into(),
-                    font: crate::BOLD,
-                    align_x: Alignment::Center,
-                    align_y: iced_core::alignment::Vertical::Center,
-                    shaping: iced_widget::text::Shaping::Advanced,
-                    ..Text::default()
+            let decay = if time >= start && time < end {
+                1.0
+            } else if time >= end && time - end < 0.85 {
+                let k = 1.0 - ((time - end) / 0.85) as f32;
+                k * k
+            } else {
+                0.0
+            };
+            if decay > 0.02 && !ch.is_whitespace() {
+                glow.push(ch);
+                glow_center += (x + advance * 0.5) * decay;
+                glow_acc += decay;
+                glow_weight = glow_weight.max(decay);
+            } else if !glow.is_empty() {
+                let mid = glow_center / glow_acc.max(0.001);
+                let alpha = 0.55 * glow_weight * opacity;
+                frame.with_save(|frame| {
+                    frame.translate(Vector::new(mid, 0.0));
+                    frame.scale(1.07 + (time as f32 * 2.0).sin() * 0.015);
+                    draw_run(frame, &glow, 0.0, font_px, color(glowc, alpha));
                 });
+                glow.clear();
+                glow_center = 0.0;
+                glow_acc = 0.0;
+                glow_weight = 0.0;
             }
             x += advance;
+        }
+        if !glow.is_empty() {
+            let mid = glow_center / glow_acc.max(0.001);
+            let alpha = 0.55 * glow_weight * opacity;
+            frame.with_save(|frame| {
+                frame.translate(Vector::new(mid, 0.0));
+                frame.scale(1.07 + (time as f32 * 2.0).sin() * 0.015);
+                draw_run(frame, &glow, 0.0, font_px, color(glowc, alpha));
+            });
+        }
+
+        // Body runs: waiting (dim) / singing (accent) / sung (primary).
+        let mut run = String::new();
+        let mut run_state = 0u8;
+        let mut run_start = 0.0f32;
+        let mut run_units = 0.0f32;
+        let flush = |frame: &mut Frame, state: u8, run: &mut String, center_x: f32| {
+            if run.is_empty() {
+                return;
+            }
+            let (tint, alpha) = match state {
+                1 => (glowc, 1.0),
+                2 => (scene.theme.primary, 0.94),
+                _ => (scene.theme.secondary, 0.50),
+            };
+            draw_run(frame, run, center_x, font_px, color(tint, alpha * opacity));
+            run.clear();
+        };
+        let mut x = -total / 2.0;
+        for (idx, ch) in view.line.text.chars().enumerate() {
+            let advance = char_advance(ch) * font_px;
+            let (start, end) = timings.get(idx).copied().unwrap_or((view.line.start, view.line.end));
+            let state = if time >= start && time < end { 1 } else if time >= end { 2 } else { 0 };
+            if state != run_state && !run.is_empty() {
+                flush(frame, run_state, &mut run, run_start + run_units * font_px * 0.5);
+                run_units = 0.0;
+            }
+            if run.is_empty() {
+                run_state = state;
+                run_start = x;
+            }
+            run.push(ch);
+            run_units += char_advance(ch);
+            x += advance;
+        }
+        if !run.is_empty() {
+            flush(frame, run_state, &mut run, run_start + run_units * font_px * 0.5);
         }
     });
 }
 
-fn draw_neighbor_text(frame: &mut Frame, view: &View<'_>, scene: &Scene<'_>) {
-    let center = view.screen;
-    let tint = if view.offset < 0 { scene.theme.primary } else { scene.theme.secondary };
-    let alpha = view.opacity.clamp(0.0, 1.0) * if view.offset < 0 { 0.76 } else { 0.72 };
-    frame.with_save(|frame| {
-        frame.translate(Vector::new(center.x, center.y));
-        frame.rotate(-view.roll);
-        frame.fill_text(Text {
-            content: view.line.text.clone(),
-            position: Point::new(0.0, 0.0),
-            color: color(tint, alpha),
-            size: view.font_px.into(),
-            font: crate::BOLD,
-            align_x: Alignment::Center,
-            align_y: iced_core::alignment::Vertical::Center,
-            shaping: iced_widget::text::Shaping::Advanced,
-            ..Text::default()
-        });
-    });
-}
-
-fn draw_translation(frame: &mut Frame, view: &View<'_>, translation: &str, size: Size, scene: &Scene<'_>) {
-    let font_px = (view.font_px * 0.42).clamp(11.0, 30.0);
-    let content = crate::clamp_lines(translation, font_px, crate::BOLD, size.width * 0.76, 1);
-    let pill_w = (text_units(&content) * font_px * 0.90 + font_px * 0.9).min(size.width * 0.86);
-    let pill_h = font_px * 1.58;
-    frame.with_save(|frame| {
-        frame.translate(Vector::new(view.screen.x, view.screen.y + view.font_px * 1.40 + font_px * 0.35));
-        frame.rotate(-view.roll * 0.6);
-        let pill = Path::rounded_rectangle(
-            Point::new(-pill_w / 2.0, -pill_h / 2.0),
-            Size::new(pill_w, pill_h),
-            Radius::from(font_px * 0.36),
-        );
-        frame.fill(&pill, color(scene.theme.background, 0.52 * view.opacity));
-        frame.fill_text(Text {
-            content,
-            position: Point::new(0.0, 0.0),
-            color: color(scene.theme.secondary.mix(scene.theme.primary, 0.35), 0.86 * view.opacity),
-            size: font_px.into(),
-            font: crate::BOLD,
-            align_x: Alignment::Center,
-            align_y: iced_core::alignment::Vertical::Center,
-            shaping: iced_widget::text::Shaping::Advanced,
-            ..Text::default()
-        });
+fn draw_translation(frame: &mut Frame, line: &Line, size: Size, scene: &Scene<'_>, opacity: f32) {
+    let Some(translation) = line.translation.as_deref().filter(|text| !text.trim().is_empty()) else { return };
+    let font_px = (size.width * 0.022).clamp(13.0, 22.0);
+    let content = crate::clamp_lines(translation, font_px, crate::BOLD, size.width * 0.84, 2);
+    frame.fill_text(Text {
+        content,
+        position: Point::new(size.width * 0.5, size.height - font_px * 2.0),
+        color: color(scene.theme.secondary.mix(scene.theme.primary, 0.35), 0.86 * opacity),
+        size: font_px.into(),
+        font: crate::BOLD,
+        align_x: Alignment::Center,
+        align_y: iced_core::alignment::Vertical::Center,
+        shaping: iced_widget::text::Shaping::Advanced,
+        ..Text::default()
     });
 }

@@ -513,6 +513,10 @@ internal class MonetView(context: Context, private val bridge: FoliaBridge) :
                 status == 0 -> 80L
                 status == 1 && !effectiveTickerReady -> 80L
                 !current.playing && SystemClock.uptimeMillis() > interactiveUntil -> 80L
+                // These two styles rebuild a full 3D/point-cloud canvas per frame. On a 60 Hz
+                // panel, a 16 ms delay after each frame lands on every second vsync: a steady 30 fps
+                // instead of a CPU-bound rollercoaster between 18 and 55 fps.
+                current.style == "cadenza" || current.style == "diorama" -> 16L
                 else -> 0L
             })
         }

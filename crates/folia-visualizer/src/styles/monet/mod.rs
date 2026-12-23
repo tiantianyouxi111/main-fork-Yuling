@@ -22,6 +22,12 @@ pub use spectrum::{
     active_bar_height, energy, envelope, pulse, sample_raw_spectrum_profile, sample_spectrum_profile, wave,
 };
 pub use text::{Shaped, shape};
+pub(crate) use text::Raster;
+
+/// Rasterized one-line label for other canvas styles (reuses Monet's font shaping and swash blitter).
+pub(crate) fn raster_line(text: &str, px: f32, color: iced_core::Color) -> Option<Raster> {
+    text::raster(text, px.max(4.0), px.max(4.0) * 1.22, crate::BOLD, color, 2.0)
+}
 pub use tuning::manifest;
 
 use iced_core::{Point, Size};

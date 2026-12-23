@@ -4,13 +4,15 @@ mod envelopes;
 mod place;
 mod tuning;
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use folia_core::{AnimationIntensity, Line};
-use iced_core::{Point, Size, Vector};
-use iced_widget::canvas::{Frame, Text};
+use iced_core::{Point, Rectangle, Size, Vector};
+use iced_widget::canvas::{Frame, Image, Path, Stroke, Text};
 
 use crate::styles::glow::scale_around;
+use crate::styles::monet::{Raster, raster_line};
 use crate::{Scene, color};
 
 pub use envelopes::{
@@ -37,6 +39,34 @@ struct Key {
 #[derive(Default)]
 pub struct Cache {
     entries: Vec<(Key, Rc<LineLayout>)>,
+    order: [Vec<usize>; 3],
+    rasters: RefCell<Vec<(String, u32, u32, Raster)>>,
+}
+
+impl Cache {
+    /// A rasterised resting word: passed words have settled to the primary colour and only rotate,
+    /// scale and fade afterwards, so an image avoids rebuilding every glyph outline each frame.
+    fn word_raster(&self, text: &str, px: f32, tint: folia_core::Rgb) -> Option<Raster> {
+        let key = (u32::from(tint.r) << 16) | (u32::from(tint.g) << 8) | u32::from(tint.b);
+        let px_bits = px.to_bits();
+        {
+            let cache = self.rasters.borrow();
+            if let Some((_, _, _, raster)) = cache
+                .iter()
+                .find(|(held, held_px, held_tint, _)| held == text && *held_px == px_bits && *held_tint == key)
+            {
+                return Some(raster.clone());
+            }
+        }
+        let color = iced_core::Color::from_rgb8(tint.r, tint.g, tint.b);
+        let raster = raster_line(text, px, color)?;
+        let mut cache = self.rasters.borrow_mut();
+        if cache.len() >= 72 {
+            cache.remove(0);
+        }
+        cache.push((text.to_owned(), px_bits, key, raster.clone()));
+        Some(raster)
+    }
 }
 
 impl Cache {
@@ -95,9 +125,20 @@ pub fn draw(scene: &Scene<'_>, cache: &mut Cache, frame: &mut Frame, size: Size)
         scale_around(frame, origin, line_scale, 0.0);
         let px = (font_px(size.width, line.text.chars().count(), line.words.len().max(1), scale) as f64
             * layout.font_scale) as f32;
+        for bucket in &mut cache.order {
+            bucket.clear();
+        }
+        for (index, placement) in layout.placements.iter().enumerate() {
+            let bucket = match status(scene.time, &timing, placement.start, placement.end) {
+                Status::Waiting => 0,
+                Status::Passed => 1,
+                Status::Active => 2,
+            };
+            cache.order[bucket].push(index);
+        }
         let mut placement_index = 0usize;
-        for bucket in buckets(&layout.placements, scene.time, &timing) {
-            for index in bucket {
+        for bucket in &cache.order {
+            for &index in bucket {
                 let ctx = Paint {
                     scene,
                     timing: &timing,
@@ -111,25 +152,32 @@ pub fn draw(scene: &Scene<'_>, cache: &mut Cache, frame: &mut Frame, size: Size)
                     energy,
                     motion_energy,
                     index: placement_index,
+                    chorus: line.is_chorus,
+                    cache: &*cache,
                 };
                 placement_index += 1;
                 paint(frame, &layout.placements[index], &ctx);
             }
         }
     });
+    draw_translation(frame, line, size, scene, opacity);
 }
 
-fn buckets(placements: &[Placement], time: f64, timing: &Timing) -> [Vec<usize>; 3] {
-    let mut order = [Vec::new(), Vec::new(), Vec::new()];
-    for (index, placement) in placements.iter().enumerate() {
-        let bucket = match status(time, timing, placement.start, placement.end) {
-            Status::Waiting => 0,
-            Status::Passed => 1,
-            Status::Active => 2,
-        };
-        order[bucket].push(index);
-    }
-    order
+fn draw_translation(frame: &mut Frame, line: &Line, size: Size, scene: &Scene<'_>, opacity: f64) {
+    let Some(translation) = line.translation.as_deref().filter(|text| !text.trim().is_empty()) else { return };
+    let font_px = (size.width * 0.022).clamp(13.0, 22.0);
+    let content = crate::clamp_lines(translation, font_px, crate::BOLD, size.width * 0.84, 2);
+    frame.fill_text(Text {
+        content,
+        position: Point::new(size.width * 0.5, size.height - font_px * 2.0),
+        color: color(scene.theme.secondary.mix(scene.theme.primary, 0.35), (0.86 * opacity) as f32),
+        size: font_px.into(),
+        font: crate::BOLD,
+        align_x: iced_widget::text::Alignment::Center,
+        align_y: iced_core::alignment::Vertical::Center,
+        shaping: iced_widget::text::Shaping::Advanced,
+        ..Text::default()
+    });
 }
 
 struct Paint<'a> {
@@ -145,6 +193,8 @@ struct Paint<'a> {
     energy: f64,
     motion_energy: f64,
     index: usize,
+    chorus: bool,
+    cache: &'a Cache,
 }
 
 fn paint(frame: &mut Frame, placement: &Placement, paint: &Paint<'_>) {
@@ -161,6 +211,8 @@ fn paint(frame: &mut Frame, placement: &Placement, paint: &Paint<'_>) {
         energy,
         motion_energy,
         index,
+        chorus,
+        cache,
     } = *paint;
     let posed = motion(
         &WordMotion {
@@ -189,9 +241,37 @@ fn paint(frame: &mut Frame, placement: &Placement, paint: &Paint<'_>) {
         frame.translate(Vector::new(anchor.x, anchor.y));
         frame.rotate((posed.rotation as f32).to_radians());
         frame.scale(posed.scale as f32);
-        paint_glow(frame, scene, placement, timing, posed.glow * opacity, font_px, (glow, 1.0 + energy * 0.22));
+        if chorus
+            && !placement.interlude
+            && status(scene.time, timing, placement.start, placement.end) == Status::Active
+            && placement.end > placement.start
+        {
+            // Original chorus ripple: one expanding thin ring around the active word.
+            let progress = ((scene.time - placement.start) / (placement.end - placement.start)).clamp(0.0, 1.0) as f32;
+            let radius = placement.width.max(placement.height) as f32 * (0.55 + 0.45 * progress);
+            frame.stroke(
+                &Path::circle(Point::ORIGIN, radius),
+                Stroke::default()
+                    .with_width(1.2)
+                    .with_color(color(scene.theme.accent, (0.45 * (1.0 - f64::from(progress)) * posed.alpha * opacity) as f32)),
+            );
+        }
+        paint_glow(frame, scene, placement, posed.glow * opacity, font_px, (glow, 1.0 + energy * 0.22));
         let body = scene.theme.primary.mix(scene.theme.accent, posed.mix as f32);
-        fill(frame, &placement.text, 0.0, color(body, (posed.alpha * opacity) as f32), font_px);
+        let alpha = (posed.alpha * opacity) as f32;
+        let resting = status(scene.time, timing, placement.start, placement.end) == Status::Passed
+            && posed.mix < 0.035
+            && posed.glow <= 0.02;
+        let raster = if resting { cache.word_raster(&placement.text, font_px, body) } else { None };
+        if let Some(raster) = raster {
+            let bounds = Rectangle::new(
+                Point::new(-raster.width * 0.5, -raster.height * 0.5),
+                Size::new(raster.width, raster.height),
+            );
+            frame.draw_image(bounds, Image::new(raster.handle).opacity(alpha));
+        } else {
+            fill(frame, &placement.text, 0.0, color(body, alpha), font_px);
+        }
     });
 }
 
@@ -199,7 +279,6 @@ fn paint_glow(
     frame: &mut Frame,
     scene: &Scene<'_>,
     placement: &Placement,
-    timing: &Timing,
     glow: f64,
     font_px: f32,
     glow_scale: (f64, f64),
@@ -208,23 +287,14 @@ fn paint_glow(
     if glow <= 0.02 {
         return;
     }
-    let split = timing.hints.reveal == folia_lyrics::Reveal::Normal && !placement.cjk && placement.glyphs.len() > 1;
+    // One scaled halo per active word. The desktop version splits Latin glyphs into text-shadow
+    // spans; a single canvas text pass gives the same soft halo without N paragraph layouts.
     let tint = color(scene.theme.accent, 1.0);
     let spread = (1.08 * blur) as f32;
-    if !split {
-        frame.with_save(|frame| {
-            frame.scale(spread);
-            fill(frame, &placement.text, 0.0, fade(tint, glow * 0.55 * glow_scale), font_px);
-        });
-        return;
-    }
-    for (index, glyph) in placement.glyphs.iter().enumerate() {
-        let next = placement.glyphs.get(index + 1).map(|next| next.offset);
-        let width = next.unwrap_or(placement.width as f32) - glyph.offset;
-        let intensity = envelopes::char_glow(scene.time, placement.end, glyph.start, glyph.end);
-        let x = glyph.offset + width / 2.0 - placement.width as f32 / 2.0;
-        fill(frame, &glyph.text, x, fade(tint, glow * intensity * 0.7 * glow_scale), font_px);
-    }
+    frame.with_save(|frame| {
+        frame.scale(spread);
+        fill(frame, &placement.text, 0.0, fade(tint, glow * 0.55 * glow_scale), font_px);
+    });
 }
 
 fn fade(mut tint: iced_core::Color, alpha: f64) -> iced_core::Color {

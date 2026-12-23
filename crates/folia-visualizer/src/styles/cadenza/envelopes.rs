@@ -183,6 +183,7 @@ pub fn body_mix(time: f64, timing: &Timing, start: f64, end: f64) -> f64 {
     1.0 - clamp((time - end) / fade, 0.0, 1.0)
 }
 
+#[allow(dead_code)]
 pub fn char_glow(time: f64, end: f64, glyph_start: f64, glyph_end: f64) -> f64 {
     let duration = (glyph_end - glyph_start).max(0.001);
     let active = if time - glyph_start <= 0.0 { 0.0 } else { keyframed_glow((time - glyph_start) / (duration * 6.0)) };
