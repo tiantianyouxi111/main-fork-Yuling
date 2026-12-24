@@ -164,7 +164,9 @@ internal fun SpatialSearchBubble(
                         .then(if (open) Modifier.pointerInput(Unit) { detectTapGestures { keyboard?.hide(); onDismiss() } } else Modifier)
                 } else Modifier
             )
-            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+            // Centre against the full window width so cutouts or side navigation bars do not
+            // shift the pill on tablets in either orientation.
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
             .imePadding(),
         contentAlignment = Alignment.TopCenter,
     ) {

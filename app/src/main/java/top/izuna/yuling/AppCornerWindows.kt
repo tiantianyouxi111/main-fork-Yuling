@@ -221,11 +221,7 @@ internal fun AppCornerWindows(bridge: FoliaBridge,playerInFront: Boolean,player:
                         onGeometryChanged={Snapshot.withoutReadObservation {layoutSignal++}},
                         onClick={if(!inputHidden) requested=if(requested==name) null else name},
                     ) {
-                        if(right) SettingsContents(bridge,dark,requested==owner,onOpenSearch={
-                            requested=null
-                            navigation.closeSearch()
-                            navigation.openSearch(navigation.homeSearchSession ?: fallbackSearchSession)
-                        },onDismiss={requested=null})
+                        if(right) SettingsContents(bridge,dark,requested==owner,onDismiss={requested=null})
                         else AccountContents(bridge,session,dark,avatar,requested==owner,onDismiss={requested=null})
                     }
                 }
@@ -257,21 +253,33 @@ internal fun AppCornerWindows(bridge: FoliaBridge,playerInFront: Boolean,player:
                 }
             }
         }
-        // One unified search bubble: opened from the settings entry, above all corner capsules.
-        val searchSession = if (navigation.searchOpen) (navigation.searchSession ?: fallbackSearchSession) else navigation.searchSession
-        if (searchSession != null && (navigation.searchOpen || navigation.searchProgress > 0.001f)) {
+        // One unified search bubble: rests as the top-centre pill on home for phones and tablets,
+        // in both portrait and landscape. It morphs open from that same anchor and stays hidden
+        // while a sheet, album, queue or full player covers home.
+        val homeSearch = if (isLocalMode) null else navigation.homeSearchSession
+        val showRestingSearch = owner == null && requested == null && !playerInFront &&
+            !navigation.searchOpen && !navigation.expanded && !navigation.insideAlbum &&
+            !navigation.lyricsRequested && !navigation.queueOpen &&
+            !app.lyricsSettingsOpen && !app.localScanSheetOpen && !app.sourceSheetOpen
+        val searchSession = if (navigation.searchOpen) (navigation.searchSession ?: fallbackSearchSession)
+            else (homeSearch ?: fallbackSearchSession)
+        if (navigation.searchOpen || navigation.searchProgress > 0.001f || showRestingSearch) {
             val activeSearch = searchSession
             Box(Modifier.fillMaxSize().zIndex(4f)) {
                 SpatialSearchBubble(
                     open = navigation.searchOpen,
-                    showRestingPill = false,
+                    showRestingPill = showRestingSearch,
                     bridge = bridge,
                     items = activeSearch.items,
                     playingKey = activeSearch.playingKey,
                     scopeTitle = activeSearch.scopeTitle,
                     dark = dark,
                     backdrop = frost,
-                    onOpenHome = {},
+                    onOpenHome = {
+                        if (!navigation.searchOpen) {
+                            navigation.openSearch(homeSearch ?: fallbackSearchSession)
+                        }
+                    },
                     onDismiss = { navigation.closeSearch() },
                     onProgress = { navigation.searchProgress = it },
                     onJumpToIndex = activeSearch.onJumpToIndex,
