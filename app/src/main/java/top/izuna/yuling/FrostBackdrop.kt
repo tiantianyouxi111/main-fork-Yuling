@@ -42,6 +42,8 @@ internal class FrostBackdrop(val source: GraphicsLayer) {
     val revision = mutableLongStateOf(0L)
     var recorded = false
     private var readers by mutableIntStateOf(0)
+    private var lastPublishedNanos = 0L
+    @Volatile var live = true
     val needed get() = readers > 0
 
     @Composable
@@ -53,8 +55,15 @@ internal class FrostBackdrop(val source: GraphicsLayer) {
     }
 
     fun sourceFramePresented() {
+        // Corner glass does not need a 60 fps re-capture of the whole screen. Throttling the
+        // revision also prevents a live video/lyric surface from invalidating every blur panel
+        // on each decoded frame.
+        if (!live || !needed) return
+        val now = System.nanoTime()
+        if (lastPublishedNanos != 0L && now - lastPublishedNanos < 100_000_000L) return
+        lastPublishedNanos = now
         // Publishing from source drawing must not make that drawing observe its own clock.
-        Snapshot.withoutReadObservation { if (needed) revision.longValue += 1 }
+        Snapshot.withoutReadObservation { revision.longValue += 1 }
     }
 }
 
@@ -65,21 +74,24 @@ internal fun rememberFrostBackdrop(): FrostBackdrop {
 }
 
 /** Keep the source and frosted player as siblings, so no previous glass enters the source. */
-internal fun Modifier.frostSource(backdrop: FrostBackdrop): Modifier {
+internal fun Modifier.frostSource(backdrop: FrostBackdrop, enabled: Boolean = true): Modifier {
     if (Build.VERSION.SDK_INT < 31) return this
-    return graphicsLayer()
-        .onGloballyPositioned { backdrop.position = it.positionInRoot() }
-        .drawWithContent {
-            if (backdrop.needed && drawContext.canvas.nativeCanvas.isHardwareAccelerated) {
-                backdrop.source.record { this@drawWithContent.drawContent() }
-                backdrop.recorded = true
-                drawLayer(backdrop.source)
-                backdrop.sourceFramePresented()
-            } else {
-                backdrop.recorded = false
-                drawContent()
-            }
+    val layered = if (enabled) {
+        graphicsLayer().onGloballyPositioned { backdrop.position = it.positionInRoot() }
+    } else {
+        this
+    }
+    return layered.drawWithContent {
+        if (enabled && backdrop.needed && drawContext.canvas.nativeCanvas.isHardwareAccelerated) {
+            backdrop.source.record { this@drawWithContent.drawContent() }
+            backdrop.recorded = true
+            drawLayer(backdrop.source)
+            backdrop.sourceFramePresented()
+        } else {
+            backdrop.recorded = false
+            drawContent()
         }
+    }
 }
 
 @Composable
@@ -89,7 +101,7 @@ internal fun Modifier.frostedBackdrop(backdrop: FrostBackdrop, dark: Boolean): M
     var position by remember { mutableStateOf(Offset.Zero) }
     val ground = MaterialTheme.colorScheme.background
     val tint = MaterialTheme.colorScheme.surfaceContainer.copy(alpha=if(dark) .70f else .63f)
-    val fallback = MaterialTheme.colorScheme.surfaceContainer.copy(alpha=.94f)
+    val fallback = MaterialTheme.colorScheme.surfaceContainer.copy(alpha=.82f)
     return onGloballyPositioned { position = it.positionInRoot() }.drawWithCache {
         val radius = 20.dp.toPx() // SalamPlayer TopBarGlassHelper.BLUR_RADIUS_DP.
         val overscan = maxOf(32.dp.toPx(), radius * 1.5f)

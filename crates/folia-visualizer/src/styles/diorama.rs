@@ -850,7 +850,7 @@ pub fn draw(scene: &Scene<'_>, cache: &mut Cache, frame: &mut Frame, size: Size)
 
     // KTV / bar / concert stage rig: sweeping spotlight cones, laser fans, neon side tubes,
     // a slow mirror ball and drifting coloured bokeh — all behind the point-cloud cages.
-    draw_stage(frame, size, time, energy, bass, stage_dark);
+    draw_stage(frame, size, time, energy, bass, stage_dark, scene.transparent);
 
     let lines = &scene.lyrics.lines;
     if lines.is_empty() {
@@ -1132,58 +1132,44 @@ fn beam_path(size: Size, time: f32, energy: f32, bass: f32, parity: usize, width
     })
 }
 
-fn draw_stage(frame: &mut Frame, size: Size, time: f32, energy: f32, bass: f32, dark: bool) {
+fn draw_stage(frame: &mut Frame, size: Size, time: f32, energy: f32, bass: f32, dark: bool, transparent: bool) {
     let w = size.width;
     let h = size.height;
     let min_side = w.min(h);
     let gain = if dark { 1.0 } else { 0.38 };
     let cyan = Rgb::hex(0x35e6ff);
     let pink = Rgb::hex(0xff3da8);
-    let amber = Rgb::hex(0xffb84d);
     let violet = Rgb::hex(0x9b6cff);
 
-    // Wide colour washes at the corners/sides give the room a lit-club haze.
-    let wash = Path::new(|builder| {
-        push_ellipse(builder, Point::new(w * 0.06, h * 0.82), w * 0.40, h * 0.32);
-        push_ellipse(builder, Point::new(w * 0.94, h * 0.82), w * 0.40, h * 0.32);
-        push_ellipse(builder, Point::new(w * 0.50, h * 0.08), w * 0.34, h * 0.22);
-    });
-    frame.fill(&wash, color(cyan.mix(pink, 0.55), (0.018 + energy * 0.010) * gain));
+    // Large translucent washes, floor pools and sweeping beams are skipped over custom
+    // photo/video backdrops: the user already supplied the background, and blending them
+    // over a live video texture was the largest remaining GPU cost. Tubes and mirror ball
+    // stay because they cover only a tiny area.
+    if !transparent {
+        // Wide colour washes at the corners/sides give the room a lit-club haze.
+        let wash = Path::new(|builder| {
+            push_ellipse(builder, Point::new(w * 0.06, h * 0.82), w * 0.40, h * 0.32);
+            push_ellipse(builder, Point::new(w * 0.94, h * 0.82), w * 0.40, h * 0.32);
+            push_ellipse(builder, Point::new(w * 0.50, h * 0.08), w * 0.34, h * 0.22);
+        });
+        frame.fill(&wash, color(cyan.mix(pink, 0.55), (0.018 + energy * 0.010) * gain));
 
-    // Stage-floor glow and reflected pools under the mirror cages.
-    let floor_glow = Path::new(|builder| {
-        push_ellipse(builder, Point::new(w * 0.5, h * 0.91), w * 0.40, h * 0.075);
-        push_ellipse(builder, Point::new(w * 0.26, h * 0.83), w * 0.17, h * 0.045);
-        push_ellipse(builder, Point::new(w * 0.74, h * 0.83), w * 0.17, h * 0.045);
-    });
-    frame.fill(&floor_glow, color(violet.mix(cyan, 0.42), (0.040 + energy * 0.018) * gain));
+        // Stage-floor glow and reflected pools under the mirror cages.
+        let floor_glow = Path::new(|builder| {
+            push_ellipse(builder, Point::new(w * 0.5, h * 0.91), w * 0.40, h * 0.075);
+            push_ellipse(builder, Point::new(w * 0.26, h * 0.83), w * 0.17, h * 0.045);
+            push_ellipse(builder, Point::new(w * 0.74, h * 0.83), w * 0.17, h * 0.045);
+        });
+        frame.fill(&floor_glow, color(violet.mix(cyan, 0.42), (0.040 + energy * 0.018) * gain));
 
-    // Sweeping overhead spot cones, alternating cyan and hot pink. Two nested widths give a
-    // hot core with a softer outer falloff without any full-frame blur pass.
-    for parity in 0..2usize {
-        let tint = if parity == 0 { cyan } else { pink };
-        let wide = beam_path(size, time, energy, bass, parity, 1.0);
-        let core = beam_path(size, time, energy, bass, parity, 0.38);
-        frame.fill(&wide, color(tint, (0.030 + energy * 0.014) * gain));
-        frame.fill(&core, color(tint, (0.038 + energy * 0.018) * gain));
+        // Sweeping overhead spot cones, alternating cyan and hot pink. One translucent cone per
+        // colour keeps the club look without stacking four near-full-screen blends over video.
+        for parity in 0..2usize {
+            let tint = if parity == 0 { cyan } else { pink };
+            let wide = beam_path(size, time, energy, bass, parity, 1.0);
+            frame.fill(&wide, color(tint, (0.040 + energy * 0.020) * gain));
+        }
     }
-
-    // A soft amber centre wash adds the warm tungsten feel of a KTV private room.
-    let amber_beam = Path::new(|builder| {
-        let sway = (time * 0.24).sin() * 0.16;
-        let origin = Point::new(w * 0.5, -h * 0.05);
-        let far = Point::new(w * (0.5 + sway), h * 1.18);
-        let near_half = min_side * 0.003;
-        let far_half = min_side * (0.10 + energy * 0.03);
-        push_quad(
-            builder,
-            Point::new(origin.x - near_half, origin.y),
-            Point::new(origin.x + near_half, origin.y),
-            Point::new(far.x + far_half, far.y),
-            Point::new(far.x - far_half, far.y),
-        );
-    });
-    frame.fill(&amber_beam, color(amber, (0.014 + energy * 0.007) * gain));
 
     // Thin laser fan from the upper corners; sweeps faster as the track gets louder.
     let laser_speed = 0.20 + energy * 0.16;
@@ -1237,19 +1223,22 @@ fn draw_stage(frame: &mut Frame, size: Size, time: f32, energy: f32, bass: f32, 
 
     // Disco mirror ball hanging above the lyric.
     draw_mirror_ball(frame, size, time, energy, dark, gain);
-    draw_stage_bokeh(frame, size, time, energy, gain);
 
-    // Bright horizon strip at the back of the dance floor.
-    let horizon = Path::new(|builder| {
-        builder.move_to(Point::new(w * 0.12, h * 0.862));
-        builder.line_to(Point::new(w * 0.88, h * 0.862));
-    });
-    frame.stroke(
-        &horizon,
-        Stroke::default()
-            .with_width((min_side * 0.0034).clamp(1.1, 2.6))
-            .with_color(color(cyan.mix(Rgb::hex(0xffffff), 0.42), (0.16 + energy * 0.08) * gain)),
-    );
+    if !transparent {
+        draw_stage_bokeh(frame, size, time, energy, gain);
+
+        // Bright horizon strip at the back of the dance floor.
+        let horizon = Path::new(|builder| {
+            builder.move_to(Point::new(w * 0.12, h * 0.862));
+            builder.line_to(Point::new(w * 0.88, h * 0.862));
+        });
+        frame.stroke(
+            &horizon,
+            Stroke::default()
+                .with_width((min_side * 0.0034).clamp(1.1, 2.6))
+                .with_color(color(cyan.mix(Rgb::hex(0xffffff), 0.42), (0.16 + energy * 0.08) * gain)),
+        );
+    }
 }
 
 fn draw_mirror_ball(frame: &mut Frame, size: Size, time: f32, energy: f32, dark: bool, gain: f32) {
@@ -1409,38 +1398,40 @@ fn draw_cloud_layer(
     if alpha <= 0.012 || points.is_empty() {
         return;
     }
-    let mut drew = false;
+    // Each dot is filled as an individual rectangle: lyon's fast rectangle tessellator
+    // appends them into the same solid-colour buffer, whereas filling one path with
+    // thousands of disjoint sub-paths forced the general fill tessellator to re-sort every
+    // edge each frame (the main cause of Diorama frame drops on tablets).
     let tan_half = (FOV_Y * 0.5).tan();
     let aspect = camera.width / camera.height.max(1.0);
-    let path = Path::new(|builder| {
-        for point in points {
-            if point.slot != slot {
-                continue;
-            }
-            let angle = time * point.spin + point.phase;
-            let (sin, cos) = angle.sin_cos();
-            let lx = point.lx * cos - point.lz * sin;
-            let lz = point.lx * sin + point.lz * cos;
-            let centre_x = point.nx * point.depth * tan_half * aspect * SAFE_FRAME;
-            let centre_y = point.ny * point.depth * tan_half * SAFE_FRAME;
-            let bob = (time * 0.37 + point.phase).sin() * 0.018;
-            let world = camera
-                .pos
-                .add(camera.forward.mul(point.depth + lz))
-                .add(camera.right.mul(centre_x + lx))
-                .add(camera.up.mul(centre_y + point.ly + bob));
-            let Some((screen, depth, scale)) = camera.project(world) else { continue };
-            if depth <= 0.6 || depth >= FOG_FAR {
-                continue;
-            }
-            let breath = 1.0 + energy * 0.08 + (time * 0.6 + point.phase).sin() * 0.025;
-            let radius = (point.size * 0.0105 * scale * breath).clamp(0.85, 2.6);
-            push_dot(builder, screen, radius);
-            drew = true;
+    let fill = color(tint, alpha);
+    for point in points {
+        if point.slot != slot {
+            continue;
         }
-    });
-    if drew {
-        frame.fill(&path, color(tint, alpha));
+        let angle = time * point.spin + point.phase;
+        let (sin, cos) = angle.sin_cos();
+        let lx = point.lx * cos - point.lz * sin;
+        let lz = point.lx * sin + point.lz * cos;
+        let centre_x = point.nx * point.depth * tan_half * aspect * SAFE_FRAME;
+        let centre_y = point.ny * point.depth * tan_half * SAFE_FRAME;
+        let bob = (time * 0.37 + point.phase).sin() * 0.018;
+        let world = camera
+            .pos
+            .add(camera.forward.mul(point.depth + lz))
+            .add(camera.right.mul(centre_x + lx))
+            .add(camera.up.mul(centre_y + point.ly + bob));
+        let Some((screen, depth, scale)) = camera.project(world) else { continue };
+        if depth <= 0.6 || depth >= FOG_FAR {
+            continue;
+        }
+        let breath = 1.0 + energy * 0.08 + (time * 0.6 + point.phase).sin() * 0.025;
+        let radius = (point.size * 0.0105 * scale * breath).clamp(0.85, 2.6);
+        frame.fill_rectangle(
+            Point::new(screen.x - radius, screen.y - radius),
+            Size::new(radius * 2.0, radius * 2.0),
+            fill,
+        );
     }
 }
 
@@ -1522,22 +1513,16 @@ fn draw_active_text(
             let hue = hue_at(visible_ord);
             visible_ord += 1;
             let (start, end) = char_timing(idx);
-            let decay = if time >= start && time < end {
-                1.0
-            } else if time >= end && time - end < 0.65 {
-                let k = 1.0 - ((time - end) / 0.65) as f32;
-                k * k
-            } else {
-                0.0
-            };
-            if decay <= 0.02 {
+            // Only the glyph being sung right now gets the extra halo. The previous per-glyph
+            // 0.65 s decay tail re-shaped several extra text layers every frame for little gain.
+            if time < start || time >= end {
                 continue;
             }
             let left = origin + metrics.starts.get(idx).copied().unwrap_or(0.0) * font_px;
             let advance = metrics.ends.get(idx).copied().unwrap_or(0.0) * font_px - (left - origin);
             let mid = left + advance.max(1.0) * 0.5;
-            let alpha = (0.22 + 0.16 * decay) * opacity;
-            let scale = 1.04 + 0.02 * decay + (time as f32 * 2.0).sin() * 0.006;
+            let alpha = 0.38 * opacity;
+            let scale = 1.05 + (time as f32 * 2.0).sin() * 0.006;
             draw_glow_char(frame, ch, mid, font_px, color(hue, alpha), scale);
         }
 

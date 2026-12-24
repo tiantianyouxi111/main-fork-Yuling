@@ -151,7 +151,11 @@ internal fun MonetLyrics(bridge: FoliaBridge, playback: PlaybackSnapshot, dark: 
         // The settings surface stays outside its source throughout expansion and reversal.
         // The candy scene is a WebView, which cannot be recorded into the frost layer, so its
         // glass panels fall back to the tinted surface instead of blurring a blank source.
-        Box(if (candyStage) Modifier.fillMaxSize() else Modifier.fillMaxSize().frostSource(frost)) {
+        // Recording the whole page into a GraphicsLayer every frame is far too expensive
+        // while a live video texture or full-stage scene is animating; tinted glass is enough.
+        val liveFrost = !stagePlayback && !(showCustomBackground && backgroundKind == "video")
+        LaunchedEffect(liveFrost) { frost.live = liveFrost }
+        Box(if (candyStage) Modifier.fillMaxSize() else Modifier.fillMaxSize().frostSource(frost, enabled = liveFrost)) {
             if (isHanabi && candyStage) {
                 HanabiLyrics(
                     bridge = bridge,
