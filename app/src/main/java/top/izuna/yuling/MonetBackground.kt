@@ -30,14 +30,28 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 private const val BG_TAG = "FoliaMonetBackground"
-private const val MAX_BG_DIMENSION = 1920
+// haowallpaper wallpapers are commonly 4K–8K (up to 7680×4320). The lyrics and poster sit
+// above this layer, so decoding straight to ~1600px keeps the GPU texture light without visible loss.
+private const val MAX_BG_DIMENSION = 1600
 
 /** Decodes a persisted document URI for the Monet background. Two entries are kept so a
  * recomposed poster or its card preview does not decode the same large photo twice. */
 internal object MonetBackgroundLoader {
     private val cache = LinkedHashMap<String, ImageBitmap?>(2, 0.75f, true)
+
+    /** Decode off the main thread when a wallpaper is selected, before the lyrics page opens. */
+    fun warm(context: Context, uri: String) {
+        if (uri.isEmpty()) return
+        Thread({
+            runCatching { load(context.applicationContext, uri) }
+        }, "FoliaBgImageWarm").apply {
+            isDaemon = true
+            priority = Thread.MIN_PRIORITY
+        }.start()
+    }
 
     fun load(context: Context, uri: String): ImageBitmap? {
         synchronized(cache) {
@@ -63,9 +77,14 @@ internal object MonetBackgroundLoader {
             return ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
                 decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
                 val max = maxOf(info.size.width, info.size.height).coerceAtLeast(1)
-                var sample = 1
-                while (max / sample > MAX_BG_DIMENSION) sample *= 2
-                decoder.setTargetSampleSize(sample)
+                if (max > MAX_BG_DIMENSION) {
+                    // Exact target size instead of power-of-two sampling: a 6912×4320 or 7680×4320
+                    // image lands at 1600×1000 / 1600×900 rather than staying at 1920×1080.
+                    val scale = MAX_BG_DIMENSION.toFloat() / max
+                    val targetWidth = (info.size.width * scale).roundToInt().coerceAtLeast(1)
+                    val targetHeight = (info.size.height * scale).roundToInt().coerceAtLeast(1)
+                    decoder.setTargetSize(targetWidth, targetHeight)
+                }
             }
         }
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -81,7 +100,15 @@ internal object MonetBackgroundLoader {
                 ExifInterface(input).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
             }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
         } ?: ExifInterface.ORIENTATION_NORMAL
-        return rotated(bitmap, orientation)
+        val oriented = rotated(bitmap, orientation)
+        val maxSide = maxOf(oriented.width, oriented.height)
+        if (maxSide <= MAX_BG_DIMENSION) return oriented
+        val scale = MAX_BG_DIMENSION.toFloat() / maxSide
+        val targetWidth = (oriented.width * scale).roundToInt().coerceAtLeast(1)
+        val targetHeight = (oriented.height * scale).roundToInt().coerceAtLeast(1)
+        val scaled = Bitmap.createScaledBitmap(oriented, targetWidth, targetHeight, true)
+        if (scaled !== oriented) oriented.recycle()
+        return scaled
     }
 
     private fun rotated(bitmap: Bitmap, orientation: Int): Bitmap {
@@ -130,20 +157,38 @@ internal fun MonetImageBackground(uri: String, modifier: Modifier = Modifier) {
 
 @Composable
 internal fun MonetVideoBackground(uri: String, playing: Boolean, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    // Large 4K/60 fps wallpapers are transcoded once to a 1080p/30 fps cache file and swapped in
+    // without restarting the composition. While conversion runs, the original video stays visible.
+    var source by remember(uri) {
+        mutableStateOf(BackgroundVideoOptimizer.cachedUri(context.applicationContext, uri) ?: uri)
+    }
+    LaunchedEffect(uri) {
+        if (source != uri) return@LaunchedEffect
+        val optimized = withContext(Dispatchers.IO) {
+            BackgroundVideoOptimizer.optimizeIfNeeded(context.applicationContext, uri)
+        }
+        if (optimized != null) {
+            source = Uri.fromFile(optimized).toString()
+        }
+    }
     AndroidView(
         modifier = modifier,
-        factory = { context -> MonetVideoView(context, uri).also { it.setPlaying(playing) } },
-        update = { it.setPlaying(playing) },
+        factory = { viewContext -> MonetVideoView(viewContext, source).also { it.setPlaying(playing) } },
+        update = { view ->
+            view.setSource(source)
+            view.setPlaying(playing)
+        },
         onRelease = { it.release() },
     )
 }
 
 /** Muted, looping TextureView background. Kept below the transparent Monet poster so the
  * poster's title, portrait, spectrum and native lyric ticker stay on top. */
-private class MonetVideoView(context: Context, uri: String) :
+private class MonetVideoView(context: Context, uriString: String) :
     TextureView(context), TextureView.SurfaceTextureListener {
     private val appContext = context.applicationContext
-    private val uri = Uri.parse(uri)
+    private var source = Uri.parse(uriString)
     private var player: MediaPlayer? = null
     private var surface: Surface? = null
     private var prepared = false
@@ -157,6 +202,15 @@ private class MonetVideoView(context: Context, uri: String) :
         surfaceTextureListener = this
     }
 
+    fun setSource(next: String) {
+        if (released) return
+        val parsed = Uri.parse(next)
+        if (parsed == source) return
+        source = parsed
+        val texture = surfaceTexture ?: return
+        prepare(texture)
+    }
+
     fun setPlaying(playing: Boolean) {
         if (playWhenReady == playing) return
         playWhenReady = playing
@@ -167,13 +221,18 @@ private class MonetVideoView(context: Context, uri: String) :
 
     override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
         if (released) return
+        prepare(texture)
+    }
+
+    private fun prepare(texture: SurfaceTexture) {
+        if (released) return
         releasePlayer()
         val target = Surface(texture)
         surface = target
         try {
             val mp = MediaPlayer()
             player = mp
-            mp.setDataSource(appContext, uri)
+            mp.setDataSource(appContext, source)
             mp.setSurface(target)
             mp.isLooping = true
             mp.setVolume(0f, 0f)

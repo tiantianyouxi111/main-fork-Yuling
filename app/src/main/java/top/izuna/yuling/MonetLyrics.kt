@@ -153,7 +153,7 @@ internal fun MonetLyrics(bridge: FoliaBridge, playback: PlaybackSnapshot, dark: 
         // glass panels fall back to the tinted surface instead of blurring a blank source.
         // Recording the whole page into a GraphicsLayer every frame is far too expensive
         // while a live video texture or full-stage scene is animating; tinted glass is enough.
-        val liveFrost = !stagePlayback && !(showCustomBackground && backgroundKind == "video")
+        val liveFrost = !stagePlayback && !showCustomBackground
         LaunchedEffect(liveFrost) { frost.live = liveFrost }
         Box(if (candyStage) Modifier.fillMaxSize() else Modifier.fillMaxSize().frostSource(frost, enabled = liveFrost)) {
             if (isHanabi && candyStage) {

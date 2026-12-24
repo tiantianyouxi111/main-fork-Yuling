@@ -116,7 +116,7 @@ internal fun Modifier.frostedBackdrop(backdrop: FrostBackdrop, dark: Boolean): M
         var recordedRevision = Long.MIN_VALUE
         onDrawWithContent {
             val revision = backdrop.revision.longValue
-            if (supported && backdrop.recorded && !backdrop.source.isReleased && drawContext.canvas.nativeCanvas.isHardwareAccelerated) {
+            if (supported && backdrop.live && backdrop.recorded && !backdrop.source.isReleased && drawContext.canvas.nativeCanvas.isHardwareAccelerated) {
                 if (recordedRevision != revision) {
                     // This offscreen target is only the pill's neighborhood, never the screen.
                     filtered.record(size = sample) {

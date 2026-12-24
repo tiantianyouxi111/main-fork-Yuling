@@ -142,6 +142,13 @@ internal class MonetPreferences(context: Context) {
     var backgroundKind by mutableStateOf(store.getString("backgroundKind", "").orEmpty())
         private set
 
+    init {
+        // Prepare the cached 1080p/30 copy early so opening lyrics doesn't start on 4K/60 frames.
+        if (backgroundKind == "video" && backgroundUri.isNotEmpty()) {
+            BackgroundVideoOptimizer.warm(appContext, backgroundUri)
+        }
+    }
+
     fun updateRainbowPerChar(next: Boolean) {
         if (rainbowPerChar == next) return
         rainbowPerChar = next
@@ -164,12 +171,19 @@ internal class MonetPreferences(context: Context) {
         backgroundUri = uri
         backgroundKind = kind
         store.edit().putString("backgroundUri", uri).putString("backgroundKind", kind).apply()
+        if (kind == "video") {
+            BackgroundVideoOptimizer.warm(appContext, uri)
+        } else {
+            BackgroundVideoOptimizer.cancel()
+            if (kind == "image") MonetBackgroundLoader.warm(appContext, uri)
+        }
     }
 
     fun clearBackground() {
         if (backgroundUri.isEmpty() && backgroundKind.isEmpty()) return
         backgroundUri = ""
         backgroundKind = ""
+        BackgroundVideoOptimizer.cancel()
         store.edit().remove("backgroundUri").remove("backgroundKind").apply()
     }
 

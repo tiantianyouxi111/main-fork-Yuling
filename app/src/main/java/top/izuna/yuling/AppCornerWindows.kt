@@ -65,11 +65,11 @@ internal fun AppCornerWindows(bridge: FoliaBridge,playerInFront: Boolean,player:
     val lyricsStyle = LyricsStyleStore.ensureLoaded(context)
     // 心象 / 镜台 own the whole playback stage: no corner account button, just back and settings.
     val stagePlayback = (lyricsStyle == "cadenza" || lyricsStyle == "diorama") && navigation.lyricsRequested
-    // A full-screen captured layer around a live video texture makes the decoder/compositor
-    // fight the frosted corner buttons for GPU time. Fall back to tinted glass instead.
-    val videoBackground = app.monetPreferences.backgroundKind == "video" &&
-        app.monetPreferences.backgroundUri.isNotEmpty()
-    LaunchedEffect(stagePlayback, videoBackground) { frost.live = !stagePlayback && !videoBackground }
+    // A full-screen captured layer around a live custom backdrop (especially a video texture)
+    // makes the decoder/compositor fight the frosted corner buttons for GPU time. Fall back to tinted glass.
+    val customBackground = app.monetPreferences.backgroundUri.isNotEmpty() &&
+        (app.monetPreferences.backgroundKind == "image" || app.monetPreferences.backgroundKind == "video")
+    LaunchedEffect(stagePlayback, customBackground) { frost.live = !stagePlayback && !customBackground }
     val searchScope=rememberCoroutineScope()
     // Session used when the home wall has no spatial items (local empty state, custom sources, guest).
     val fallbackSearchSession=remember(bridge) {
@@ -151,7 +151,7 @@ internal fun AppCornerWindows(bridge: FoliaBridge,playerInFront: Boolean,player:
     BackHandler(owner!=null && !playerInFront){requested=null}
     CompositionLocalProvider(LocalCornerNavigation provides navigation) {
       Box(Modifier.fillMaxSize()) {
-        Box(modifier.fillMaxSize().frostSource(frost, enabled = !stagePlayback && !videoBackground)) {
+        Box(modifier.fillMaxSize().frostSource(frost, enabled = !stagePlayback && !customBackground)) {
             content()
         }
         if(owner!=null) Canvas(Modifier.fillMaxSize().zIndex(1f).pointerInput(Unit){detectTapGestures{requested=null}}) {
