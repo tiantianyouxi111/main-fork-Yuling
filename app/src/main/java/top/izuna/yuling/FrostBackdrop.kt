@@ -1,9 +1,11 @@
 package top.izuna.yuling
 
 import androidx.compose.material3.MaterialTheme
+import android.graphics.Bitmap
 import android.os.Build
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -17,7 +19,11 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
@@ -28,9 +34,16 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
+
+internal class LegacyBlur(val bitmap: ImageBitmap, val sourceWidth: Int, val sourceHeight: Int)
 
 /**
  * Compose adaptation of SalamPlayer's ordinary frost path:
@@ -47,8 +60,15 @@ internal class FrostBackdrop(val source: GraphicsLayer) {
     private var lastPublishedNanos = 0L
     @Volatile var live = true
     val needed get() = readers > 0
-    private val captureIntervalNanos =
-        if (Build.VERSION.SDK_INT <= 31) 150_000_000L else 100_000_000L
+    var legacyBlur by mutableStateOf<LegacyBlur?>(null)
+        private set
+    private var lastLegacyCaptureNanos = 0L
+    private var legacyCaptureBusy = false
+    private val captureIntervalNanos = when {
+        Build.VERSION.SDK_INT >= 32 -> 100_000_000L
+        Build.VERSION.SDK_INT == 31 -> 150_000_000L
+        else -> 450_000_000L
+    }
 
     @Composable
     fun observe() {
@@ -71,6 +91,44 @@ internal class FrostBackdrop(val source: GraphicsLayer) {
         Snapshot.withoutReadObservation { revision.longValue += 1 }
     }
 
+    /**
+     * Android 12 以下没有 RenderEffect，用 GraphicsLayer 快照 + 小尺寸 CPU 盒式模糊做真实的毛玻璃底层。
+     * 模糊在 1/8 采样图上完成，再放大回面板区域；比整屏位图模糊便宜得多，也能真正虚化底下的文字。
+     */
+    suspend fun refreshLegacyBlur() {
+        if (Build.VERSION.SDK_INT >= 31) return
+        if (legacyCaptureBusy || !live || !needed || !recorded || source.isReleased) return
+        val now = System.nanoTime()
+        if (lastLegacyCaptureNanos != 0L && now - lastLegacyCaptureNanos < 500_000_000L) return
+        lastLegacyCaptureNanos = now
+        legacyCaptureBusy = true
+        try {
+            val shot = runCatching { source.toImageBitmap() }.getOrNull() ?: return
+            val sw = shot.width
+            val sh = shot.height
+            if (sw <= 0 || sh <= 0) return
+            val tw = (sw * 0.125f).roundToInt().coerceAtLeast(1)
+            val th = (sh * 0.125f).roundToInt().coerceAtLeast(1)
+            val blurred = withContext(Dispatchers.Default) {
+                runCatching {
+                    val sourceBitmap = shot.asAndroidBitmap()
+                    val software = if (sourceBitmap.config == Bitmap.Config.HARDWARE) {
+                        sourceBitmap.copy(Bitmap.Config.ARGB_8888, false)
+                    } else sourceBitmap
+                    val small = Bitmap.createBitmap(tw, th, Bitmap.Config.ARGB_8888)
+                    val canvas = android.graphics.Canvas(small)
+                    val paint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
+                    canvas.drawBitmap(software, null, android.graphics.Rect(0, 0, tw, th), paint)
+                    if (software !== sourceBitmap) software.recycle()
+                    boxBlur(small, 7)
+                }.getOrNull()
+            } ?: return
+            legacyBlur = LegacyBlur(blurred.asImageBitmap(), sw, sh)
+        } finally {
+            legacyCaptureBusy = false
+        }
+    }
+
     /** Kept for spatial-wall/lyrics surfaces that publish their own presented frames. */
     fun sourceFramePresented() {
         if (!live || !needed) return
@@ -89,7 +147,7 @@ internal fun rememberFrostBackdrop(): FrostBackdrop {
 
 /** Keep the source and frosted player as siblings, so no previous glass enters the source. */
 internal fun Modifier.frostSource(backdrop: FrostBackdrop, enabled: Boolean = true): Modifier {
-    if (Build.VERSION.SDK_INT < 31) return this
+    if (Build.VERSION.SDK_INT < 26) return this
     val layered = if (enabled) {
         graphicsLayer().onGloballyPositioned { backdrop.position = it.positionInRoot() }
     } else {
@@ -134,6 +192,87 @@ private fun DrawScope.drawBlurredBackdrop(
     }
 }
 
+
+/** Draw a pre-blurred, downscaled full-page snapshot into the panel's overscanned neighborhood. */
+private fun DrawScope.drawLegacyBlur(
+    blur: LegacyBlur,
+    relative: Offset,
+    overscan: Float,
+    width: Float,
+    height: Float,
+) {
+    val bmp = blur.bitmap
+    val sourceW = blur.sourceWidth.toFloat()
+    val sourceH = blur.sourceHeight.toFloat()
+    if (sourceW <= 0f || sourceH <= 0f) return
+    val fx = bmp.width / sourceW
+    val fy = bmp.height / sourceH
+    val reqLeft = relative.x - overscan
+    val reqTop = relative.y - overscan
+    val visLeft = maxOf(0f, reqLeft)
+    val visTop = maxOf(0f, reqTop)
+    val visRight = minOf(sourceW, reqLeft + width)
+    val visBottom = minOf(sourceH, reqTop + height)
+    if (visRight <= visLeft || visBottom <= visTop) return
+    val srcLeft = (visLeft * fx).roundToInt().coerceIn(0, bmp.width - 1)
+    val srcTop = (visTop * fy).roundToInt().coerceIn(0, bmp.height - 1)
+    val srcRight = (visRight * fx).roundToInt().coerceIn(srcLeft + 1, bmp.width)
+    val srcBottom = (visBottom * fy).roundToInt().coerceIn(srcTop + 1, bmp.height)
+    val dstLeft = (-overscan + (visLeft - reqLeft)).roundToInt()
+    val dstTop = (-overscan + (visTop - reqTop)).roundToInt()
+    val dstW = (visRight - visLeft).roundToInt().coerceAtLeast(1)
+    val dstH = (visBottom - visTop).roundToInt().coerceAtLeast(1)
+    drawImage(
+        image = bmp,
+        srcOffset = IntOffset(srcLeft, srcTop),
+        srcSize = IntSize(srcRight - srcLeft, srcBottom - srcTop),
+        dstOffset = IntOffset(dstLeft, dstTop),
+        dstSize = IntSize(dstW, dstH),
+        filterQuality = FilterQuality.Low,
+    )
+}
+
+private fun boxBlur(src: Bitmap, radius: Int): Bitmap {
+    val w = src.width
+    val h = src.height
+    val pixels = IntArray(w * h)
+    src.getPixels(pixels, 0, w, 0, 0, w, h)
+    val temp = IntArray(w * h)
+    repeat(3) {
+        blurPass(pixels, temp, w, h, radius, horizontal = true)
+        blurPass(temp, pixels, w, h, radius, horizontal = false)
+    }
+    src.recycle()
+    return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also {
+        it.setPixels(pixels, 0, w, 0, 0, w, h)
+    }
+}
+
+private fun blurPass(src: IntArray, dst: IntArray, w: Int, h: Int, radius: Int, horizontal: Boolean) {
+    val span = radius * 2 + 1
+    val outer = if (horizontal) h else w
+    val inner = if (horizontal) w else h
+    for (o in 0 until outer) {
+        var sa = 0; var sr = 0; var sg = 0; var sb = 0
+        fun offset(i: Int) = if (horizontal) o * w + i else i * w + o
+        for (i in -radius..radius) {
+            val p = src[offset(i.coerceIn(0, inner - 1))]
+            sa += (p ushr 24) and 0xff
+            sr += (p ushr 16) and 0xff
+            sg += (p ushr 8) and 0xff
+            sb += p and 0xff
+        }
+        for (i in 0 until inner) {
+            dst[offset(i)] = ((sa / span) shl 24) or ((sr / span) shl 16) or ((sg / span) shl 8) or (sb / span)
+            val out = src[offset((i - radius).coerceIn(0, inner - 1))]
+            val inn = src[offset((i + radius + 1).coerceIn(0, inner - 1))]
+            sa += ((inn ushr 24) and 0xff) - ((out ushr 24) and 0xff)
+            sr += ((inn ushr 16) and 0xff) - ((out ushr 16) and 0xff)
+            sg += ((inn ushr 8) and 0xff) - ((out ushr 8) and 0xff)
+            sb += (inn and 0xff) - (out and 0xff)
+        }
+    }
+}
 
 /**
  * [lens] switches the glass to liquid-glass optics: a clear 1.4 dp blur and a light
@@ -184,6 +323,14 @@ internal fun Modifier.frostedBackdrop(
     // 对低版本设备改用高不透明度的毛玻璃回退：关闭液态玻璃时接近实底，
     // 开启液态玻璃时也压住背景文字，避免文字与面板内容重叠。
     val hardwareBlurSupported = Build.VERSION.SDK_INT >= 31
+    if (!hardwareBlurSupported) {
+        LaunchedEffect(backdrop) {
+            while (isActive) {
+                if (backdrop.needed) backdrop.refreshLegacyBlur()
+                delay(if (backdrop.legacyBlur == null) 90 else 450)
+            }
+        }
+    }
     val fallback = MaterialTheme.colorScheme.surfaceContainer.copy(
         alpha = when {
             !hardwareBlurSupported && !lens -> if (phone) .985f else .975f
@@ -215,6 +362,7 @@ internal fun Modifier.frostedBackdrop(
         var recordedRevision = Long.MIN_VALUE
         onDrawWithContent {
             val revision = backdrop.revision.longValue
+            val legacy = backdrop.legacyBlur
             if (supported && backdrop.live && backdrop.recorded && !backdrop.source.isReleased && drawContext.canvas.nativeCanvas.isHardwareAccelerated) {
                 if (recordedRevision != revision) {
                     // This offscreen target is only the pill's neighborhood, never the screen.
@@ -231,6 +379,12 @@ internal fun Modifier.frostedBackdrop(
                 // Flat lens: one blurred pass only. Multi-ring magnification created staircase ghosts.
                 // 水滴控件会传入 1f–1.15f 的 lensZoom，让镜片下的背景像隔着水珠一样轻轻放大。
                 drawBlurredBackdrop(filtered, overscan, sx, sy, lensZoom.coerceIn(0.9f, 1.22f), lensCenter)
+                drawRect(shade)
+                drawRect(tint)
+            } else if (!supported && legacy != null) {
+                // Android 12 以下：真实模糊快照 + 与高版本相同的玻璃染色/压暗，保留液态玻璃的通透感。
+                drawRect(ground)
+                drawLegacyBlur(legacy, relative, overscan, width, height)
                 drawRect(shade)
                 drawRect(tint)
             } else {
