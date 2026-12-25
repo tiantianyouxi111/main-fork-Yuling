@@ -1,0 +1,108 @@
+name: iOS Build
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "ios/**"
+      - ".github/workflows/ios.yml"
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+          xcrun simctl list runtimes
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Generate Xcode project
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Build for iOS Simulator
+        working-directory: ios
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project FoliaXinxin.xcodeproj \
+            -scheme folia-xinxin \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build/sim \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Build unsigned device app and package IPA
+        working-directory: ios
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project FoliaXinxin.xcodeproj \
+            -scheme folia-xinxin \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/device \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+          APP="build/device/Build/Products/Release-iphoneos/folia-xinxin.app"
+          test -d "$APP"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :UIBackgroundModes" "$APP/Info.plist"
+          rm -rf build/ipa dist
+          mkdir -p build/ipa dist
+          cp -R "$APP" build/ipa/Payload-tmp
+          mkdir -p build/ipa/Payload
+          mv build/ipa/Payload-tmp build/ipa/Payload/folia-xinxin.app
+          (cd build/ipa && zip -qry ../../dist/folia-xinxin-ios-0.5.77-unsigned.ipa Payload)
+          ls -lh dist/
+
+      - name: Simulator launch smoke test and screenshot
+        working-directory: ios
+        run: |
+          set -e
+          UDID=$(xcrun simctl list devices available | grep -E "^[[:space:]]*iPhone " | head -1 | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/')
+          if [ -z "$UDID" ]; then
+            echo "No available iPhone simulator found"
+            xcrun simctl list devices available
+            exit 1
+          fi
+          echo "Using simulator $UDID"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          APP="build/sim/Build/Products/Debug-iphonesimulator/folia-xinxin.app"
+          test -d "$APP"
+          xcrun simctl install "$UDID" "$APP"
+          xcrun simctl launch "$UDID" top.izuna.mainyuling.foliaxinxin
+          sleep 5
+          mkdir -p dist
+          xcrun simctl io "$UDID" screenshot dist/ios-simulator-home.png
+          xcrun simctl spawn "$UDID" log show --last 20s --style compact --predicate 'process == "folia-xinxin"' | tail -30 || true
+
+      - name: Upload iOS artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: folia-xinxin-ios
+          path: |
+            ios/dist/*.ipa
+            ios/dist/*.png
+          if-no-files-found: warn
+          retention-days: 14
