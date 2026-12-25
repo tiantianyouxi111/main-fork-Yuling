@@ -101,6 +101,15 @@ internal fun AboutSettingsSection(dark: Boolean, interactive: Boolean) {
         }
         WindowGroup("关于", dark) {
             AboutInfo("folia-xinxin", "版本 $version", ink)
+            AboutAction(
+                title = "去 GitHub 仓库点个 Star",
+                detail = "觉得 folia-xinxin 不错的话，可以去我的仓库点个 Star，谢谢喵！",
+                ink = ink,
+                accent = accent,
+                enabled = interactive,
+            ) {
+                ProjectLinks.openRepository(context)
+            }
             AboutInfo("本项目基于 Folia-rust 二次开发", null, ink)
             AboutInfo("包名", context.packageName, ink)
         }

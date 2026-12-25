@@ -303,6 +303,8 @@ private fun FoliaScreen(bridge: FoliaBridge, resumeEpoch: Int) {
             app.appearanceVersion++
         }
     }
+    // 首次进入 App（且在设备布局选完之后）展示一次去仓库点 Star 的引导。
+    StarPromptHost(dark = dark, enabled = profileSettings.deviceProfile.isNotBlank())
     val playerFrost=rememberFrostBackdrop()
     val bubbleLyrics = rememberBubbleLyrics()
     val playerProgress=remember(route) { androidx.compose.runtime.mutableFloatStateOf(0f) }
