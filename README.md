@@ -4,7 +4,7 @@
 <img src="docs/icon.png" width="120" alt="folia-xinxin">
 </div>
 
-folia-xinxin 是一款 Android 本地/在线音乐播放器，基于开源项目 **Folia-rust-android**（作者 Techuouo520，AGPL-3.0）二次开发。项目早期名为「屿灵（Yuling）」，0.5.78 起对外品牌统一为 **folia-xinxin**，包名保持 `top.izuna.Yuling`。
+folia-xinxin 是一款 Android 本地/在线音乐播放器，基于开源项目 **Folia-rust-android**（作者 Techuouo520，AGPL-3.0）二次开发。项目早期名为「屿灵（Yuling）」，0.5.76 起对外品牌统一为 **folia-xinxin**，包名保持 `top.izuna.Yuling`。
 
 > 本项目是**第三方修改版**，与上游 Folia-rust / Folia-rust-android 的作者无隶属关系，也未获得其官方背书。上游名称与标识归上游作者所有，本项目不使用其名称、图标作为自身品牌。
 
