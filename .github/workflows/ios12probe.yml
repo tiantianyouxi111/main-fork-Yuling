@@ -1,20 +1,73 @@
-name: iOS12 Probe
+name: iOS12 Build Probe
 on: push
 jobs:
-  probe26:
+  probe:
     runs-on: macos-26-intel
     steps:
-      - name: List Xcodes and SDKs
+      - uses: actions/checkout@v4
+      - name: Create minimal iOS 12 target project and build
         run: |
-          ls -1 /Applications | head -30
-          xcodebuild -showsdks
-          xcrun simctl list runtimes
-  probe15:
-    runs-on: macos-15-intel
-    steps:
-      - name: List Xcodes and SDKs
-        run: |
-          ls -1 /Applications | head -30
-          xcodebuild -version
-          xcodebuild -showsdks
-          xcrun simctl list runtimes
+          set +e
+          mkdir -p probe/Sources
+          cat > probe/Sources/Info.plist <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+          <key>CFBundleExecutable</key><string>$(EXECUTABLE_NAME)</string>
+          <key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+          <key>CFBundleName</key><string>$(PRODUCT_NAME)</string>
+          <key>CFBundlePackageType</key><string>APPL</string>
+          <key>CFBundleShortVersionString</key><string>1.0</string>
+          <key>CFBundleVersion</key><string>1</string>
+          </dict></plist>
+          PLIST
+          cat > probe/Sources/main.swift <<'SWIFT'
+          import UIKit
+          @main final class AppDelegate: UIResponder, UIApplicationDelegate {
+              var window: UIWindow?
+              func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+                  window = UIWindow(frame: UIScreen.main.bounds)
+                  window?.rootViewController = UIViewController()
+                  window?.makeKeyAndVisible()
+                  return true
+              }
+          }
+          SWIFT
+          cat > probe/project.yml <<'YML'
+          name: Probe
+          options:
+            deploymentTarget:
+              iOS: "12.0"
+          targets:
+            Probe:
+              type: application
+              platform: iOS
+              sources:
+                - Sources
+              settings:
+                base:
+                  PRODUCT_BUNDLE_IDENTIFIER: com.example.probe
+                  PRODUCT_NAME: Probe
+                  INFOPLIST_FILE: Sources/Info.plist
+                  SWIFT_VERSION: 5.0
+                  IPHONEOS_DEPLOYMENT_TARGET: "12.0"
+          YML
+          if ! command -v xcodegen >/dev/null 2>&1; then brew install xcodegen; fi
+          cd probe && xcodegen generate
+          echo '=== DEVICE BUILD ==='
+          xcodebuild -project Probe.xcodeproj -scheme Probe -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build/device CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build > device.log 2>&1
+          echo "device exit=$?"
+          grep -E 'error:|warning:.*deployment|IPHONEOS_DEPLOYMENT_TARGET|BUILD (SUCCEEDED|FAILED)|not supported|range of supported' device.log | head -40
+          tail -25 device.log
+          echo '=== SIM BUILD ==='
+          xcodebuild -project Probe.xcodeproj -scheme Probe -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build/sim CODE_SIGNING_ALLOWED=NO build > sim.log 2>&1
+          echo "sim exit=$?"
+          grep -E 'error:|warning:.*deployment|BUILD (SUCCEEDED|FAILED)|not supported|range of supported' sim.log | head -40
+          tail -15 sim.log
+          echo '=== BUILT APP LOAD COMMANDS ==='
+          APP=$(find build/device -name 'Probe.app' -maxdepth 6 | head -1)
+          echo "app=$APP"
+          if [ -n "$APP" ]; then
+            otool -l "$APP/Probe" | grep -A5 -E 'LC_BUILD_VERSION|LC_VERSION_MIN_IPHONEOS' | head -30
+          fi
+          exit 0
