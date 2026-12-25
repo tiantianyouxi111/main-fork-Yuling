@@ -219,26 +219,7 @@ private fun FoliaScreen(bridge: FoliaBridge, resumeEpoch: Int) {
         notificationsGranted = notificationsGranted(context)
     }
     val app = FoliaApp.from(context)
-    val introStore = remember { context.getSharedPreferences("yuling.intro", android.content.Context.MODE_PRIVATE) }
-    // 用安装/更新时间而不是只比 versionCode：同版本覆盖安装（换图标、换包内资源）也能重新播放进入动画。
-    val installedStamp = remember {
-        runCatching {
-            context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
-        }.getOrDefault(0L)
-    }
-    // show on first install, and again after every install/update.
-    var introSeen by remember {
-        mutableStateOf(installedStamp != 0L && introStore.getLong("seenUpdate", -1L) == installedStamp)
-    }
-    if (!introSeen) {
-        FoliaTheme(bridge, dark) {
-            IntroScreen(onDone = {
-                introStore.edit().putLong("seenUpdate", installedStamp).apply()
-                introSeen = true
-            })
-        }
-        return
-    }
+    // 启动后直接进入主界面，不再播放带图标飞入/回弹的欢迎动画。
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val initialShell = remember(bridge) { idleShell(bridge) }
     val shell by produceState(initialValue = initialShell, bridge, lifecycle) {
