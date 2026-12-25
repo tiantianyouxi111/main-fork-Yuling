@@ -81,12 +81,12 @@ internal fun IntroScreen(onDone: () -> Unit) {
     val plainBg = colors.background
     val screenWidthDp = LocalConfiguration.current.screenWidthDp
 
-    // the launcher artwork already arrives with its white rim stripped; just trim the transparent ring.
+    // the full-resolution launcher artwork arrives with transparent corners; trim any transparent ring.
     // decoded + trimmed off the main thread so the first frame never stutters.
     val iconBitmap by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null) {
         value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
             runCatching {
-                val src = BitmapFactory.decodeResource(context.resources, R.mipmap.ic_launcher_foreground)
+                val src = BitmapFactory.decodeResource(context.resources, R.drawable.intro_icon)
                 val w = src.width
                 val h = src.height
                 var l = w; var t = h; var r = -1; var b = -1

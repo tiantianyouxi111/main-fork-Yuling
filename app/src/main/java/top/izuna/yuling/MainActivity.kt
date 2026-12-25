@@ -220,19 +220,20 @@ private fun FoliaScreen(bridge: FoliaBridge, resumeEpoch: Int) {
     }
     val app = FoliaApp.from(context)
     val introStore = remember { context.getSharedPreferences("yuling.intro", android.content.Context.MODE_PRIVATE) }
-    val installedVersion = remember {
+    // 用安装/更新时间而不是只比 versionCode：同版本覆盖安装（换图标、换包内资源）也能重新播放进入动画。
+    val installedStamp = remember {
         runCatching {
-            context.packageManager.getPackageInfo(context.packageName, 0).let {
-                @Suppress("DEPRECATION") it.versionCode
-            }
-        }.getOrDefault(0)
+            context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
+        }.getOrDefault(0L)
     }
-    // show on first install, and again after every update.
-    var introSeen by remember { mutableStateOf(introStore.getInt("seenVersion", -1) == installedVersion) }
+    // show on first install, and again after every install/update.
+    var introSeen by remember {
+        mutableStateOf(installedStamp != 0L && introStore.getLong("seenUpdate", -1L) == installedStamp)
+    }
     if (!introSeen) {
         FoliaTheme(bridge, dark) {
             IntroScreen(onDone = {
-                introStore.edit().putInt("seenVersion", installedVersion).apply()
+                introStore.edit().putLong("seenUpdate", installedStamp).apply()
                 introSeen = true
             })
         }
