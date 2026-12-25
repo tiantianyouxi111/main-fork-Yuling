@@ -19,6 +19,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
@@ -51,6 +53,7 @@ import top.izuna.yuling.bridge.SessionPhase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.isActive
 import top.izuna.yuling.spatial.sceneInk
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -76,6 +79,18 @@ private fun SettingsBody(bridge: FoliaBridge,dark: Boolean,interactive: Boolean,
     BackHandler(menu!=null){menu=null}
     var quality by remember {mutableStateOf(bridge.audioQuality())}
     val qualities=remember {listOf("standard" to "标准","high" to "高品质","ultra" to "超高品质","lossless" to "无损","hires" to "Hi-Res")}
+    var cacheOnlineAudio by remember {mutableStateOf(runCatching { bridge.cacheOnlineAudio() }.getOrDefault(true))}
+    var smartTransition by remember {mutableStateOf(runCatching { bridge.smartTransition() }.getOrDefault(true))}
+    var cachedSummary by remember { mutableStateOf(top.izuna.yuling.bridge.CachedMusicSnapshot(emptyList(), 0L)) }
+    LaunchedEffect(interactive, section) {
+        if (!interactive || section != "playback") return@LaunchedEffect
+        while (isActive) {
+            cachedSummary = withContext(Dispatchers.IO) {
+                runCatching { bridge.cachedMusic() }.getOrDefault(cachedSummary)
+            }
+            kotlinx.coroutines.delay(1500)
+        }
+    }
     var downloadQuality by remember {mutableStateOf(DownloadPreferences.defaultQuality(app))}
     val downloadQualities=remember {DownloadPreferences.settingsQualityOptions}
     var language by remember {mutableStateOf(bridge.languagePreference())}
@@ -93,7 +108,7 @@ private fun SettingsBody(bridge: FoliaBridge,dark: Boolean,interactive: Boolean,
             phone = phone,
             onSelect = { id -> if (section != id) { section = id; menu = null } },
         )
-        Column(Modifier.weight(1f)) {
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
             when(section) {
                 "sound" -> WindowGroup(null,dark) {
                     SettingsToggle("低频增压","仅作用于内置扬声器",prefs.enabled,dark) {
@@ -128,6 +143,53 @@ private fun SettingsBody(bridge: FoliaBridge,dark: Boolean,interactive: Boolean,
                             if(id!=downloadQuality) {DownloadPreferences.setDefaultQuality(app,id);downloadQuality=id}
                             menu=null
                         }
+                    }
+                    WindowGroup("播放体验", dark) {
+                        SettingsToggle(
+                            title = "联网缓存歌曲",
+                            detail = "播放过的在线歌曲自动缓存到本机，没有网络时也能听；关闭后不再保存新歌",
+                            checked = cacheOnlineAudio,
+                            dark = dark,
+                        ) { checked ->
+                            cacheOnlineAudio = checked
+                            settingsScope.launch {
+                                val ok = withContext(Dispatchers.IO) {
+                                    runCatching { bridge.setCacheOnlineAudio(checked) }.isSuccess
+                                }
+                                if (!ok) {
+                                    cacheOnlineAudio = !checked
+                                    android.widget.Toast.makeText(app, "保存联网缓存设置失败", android.widget.Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                        SettingsToggle(
+                            title = "智能过渡",
+                            detail = "自动跳过歌曲尾部多余的静音，持续无声 1.5 秒后切到下一首",
+                            checked = smartTransition,
+                            dark = dark,
+                        ) { checked ->
+                            smartTransition = checked
+                            settingsScope.launch {
+                                val ok = withContext(Dispatchers.IO) {
+                                    runCatching { bridge.setSmartTransition(checked) }.isSuccess
+                                }
+                                if (!ok) {
+                                    smartTransition = !checked
+                                    android.widget.Toast.makeText(app, "保存智能过渡设置失败", android.widget.Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                        SettingsActionRow(
+                            title = "已缓存歌曲",
+                            detail = when {
+                                cachedSummary.tracks.isEmpty() -> "暂无缓存，播放过的在线歌曲会自动出现在这里"
+                                !cacheOnlineAudio -> "${cachedSummary.tracks.size} 首 · ${formatCacheSize(cachedSummary.totalBytes)} · 联网缓存已关闭"
+                                else -> "${cachedSummary.tracks.size} 首 · ${formatCacheSize(cachedSummary.totalBytes)} · 没网也能听"
+                            },
+                            action = "查看",
+                            dark = dark,
+                            onClick = { app.cachedMusicSheetOpen = true },
+                        )
                     }
                     DownloadManagerCard(bridge = bridge, dark = dark, active = interactive)
                 }

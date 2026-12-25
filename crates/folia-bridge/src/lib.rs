@@ -113,6 +113,12 @@ pub struct LibraryTrack {
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
+pub struct CachedMusicSnapshot {
+    pub tracks: Vec<LibraryTrack>,
+    pub total_bytes: i64,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
 pub struct CoverImage {
     pub width: i32,
     pub height: i32,
@@ -385,6 +391,8 @@ impl FoliaBridge {
         playback.set_volume(settings.volume())?;
         playback.set_repeat(repeat_mode(settings.repeat()))?;
         playback.set_quality(settings.audio_quality())?;
+        playback.set_smart_transition(settings.smart_transition())?;
+        online.omni().set_audio_cache_enabled(settings.cache_online_audio());
         online.restore(settings.online_provider());
         tracing::info!(data = %dirs.data.display(), "bridge initialized");
         Ok(std::sync::Arc::new(Self { dirs, settings, library, online, covers, playback, updater, downloads }))
@@ -639,6 +647,64 @@ impl FoliaBridge {
     pub fn set_audio_quality(&self, id: String) -> Result<(), BridgeError> {
         self.settings.set_audio_quality(&id)?;
         self.playback.set_quality(self.settings.audio_quality())
+    }
+
+    /// Whether fully played online audio is kept in the cache for offline listening.
+    pub fn cache_online_audio(&self) -> bool {
+        self.settings.cache_online_audio()
+    }
+
+    pub fn set_cache_online_audio(&self, enabled: bool) -> Result<(), BridgeError> {
+        self.settings.set_cache_online_audio(enabled)?;
+        self.online.omni().set_audio_cache_enabled(enabled);
+        Ok(())
+    }
+
+    /// Whether a long silent tail advances to the next track after 1.5 seconds.
+    pub fn smart_transition(&self) -> bool {
+        self.settings.smart_transition()
+    }
+
+    pub fn set_smart_transition(&self, enabled: bool) -> Result<(), BridgeError> {
+        self.settings.set_smart_transition(enabled)?;
+        self.playback.set_smart_transition(enabled)
+    }
+
+    /// Online tracks whose audio file is already fully cached and can be played offline.
+    pub fn cached_music(&self) -> CachedMusicSnapshot {
+        let entries = self.online.omni().cached_audio_tracks();
+        let total_bytes = entries
+            .iter()
+            .fold(0u64, |total, entry| total.saturating_add(entry.bytes))
+            .min(i64::MAX as u64) as i64;
+        let tracks = entries
+            .into_iter()
+            .map(|entry| LibraryTrack {
+                id: entry.id,
+                title: entry.title,
+                artist: entry.artist,
+                album: entry.album,
+                duration_seconds: entry.duration,
+                path: entry.path.to_string_lossy().into_owned(),
+                has_cover: false,
+                provider: entry.provider,
+                online_id: entry.online_id,
+                cover_url: entry.cover_url,
+                source_metadata: entry
+                    .online_info
+                    .as_ref()
+                    .and_then(|info| serde_json::to_string(info).ok())
+                    .unwrap_or_default(),
+            })
+            .collect();
+        CachedMusicSnapshot { tracks, total_bytes }
+    }
+
+    pub fn clear_cached_music(&self) -> Result<(), BridgeError> {
+        self.online
+            .omni()
+            .clear_audio_cache()
+            .map_err(|error| BridgeError::Online { reason: error.to_string() })
     }
 
     pub fn audio_output(&self) -> AudioOutputSnapshot {

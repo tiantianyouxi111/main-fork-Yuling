@@ -146,7 +146,7 @@ internal fun AppCornerWindows(bridge: FoliaBridge,playerInFront: Boolean,player:
     }
     LaunchedEffect(navigation.searchOpen) { if (navigation.searchOpen) requested = null }
     LaunchedEffect(requested) { if (requested != null) navigation.closeSearch() }
-    SideEffect {navigation.modalOpen=(owner!=null && !playerInFront) || navigation.searchOpen || app.lyricsSettingsOpen}
+    SideEffect {navigation.modalOpen=(owner!=null && !playerInFront) || navigation.searchOpen || app.lyricsSettingsOpen || app.cachedMusicSheetOpen}
     PinMusicBarSide(owner != null || requested != null || settingsPressed || navigation.searchOpen)
     BackHandler(owner!=null && !playerInFront){requested=null}
     CompositionLocalProvider(LocalCornerNavigation provides navigation) {
@@ -263,7 +263,7 @@ internal fun AppCornerWindows(bridge: FoliaBridge,playerInFront: Boolean,player:
         val showRestingSearch = owner == null && requested == null && !playerInFront &&
             !navigation.searchOpen && !navigation.expanded && !navigation.insideAlbum &&
             !navigation.lyricsRequested && !navigation.queueOpen &&
-            !app.lyricsSettingsOpen && !app.localScanSheetOpen && !app.sourceSheetOpen
+            !app.lyricsSettingsOpen && !app.localScanSheetOpen && !app.sourceSheetOpen && !app.cachedMusicSheetOpen
         val searchSession = if (navigation.searchOpen) (navigation.searchSession ?: fallbackSearchSession)
             else (homeSearch ?: fallbackSearchSession)
         if (navigation.searchOpen || navigation.searchProgress > 0.001f || showRestingSearch) {
@@ -308,6 +308,22 @@ internal fun AppCornerWindows(bridge: FoliaBridge,playerInFront: Boolean,player:
                     frost = frost,
                     dark = dark,
                     onDismiss = { app.sourceSheetOpen = false },
+                )
+            }
+        }
+        LaunchedEffect(owner, requested) {
+            if (app.cachedMusicSheetOpen && (owner != "settings" || requested != owner)) {
+                app.cachedMusicSheetOpen = false
+            }
+        }
+        if (app.cachedMusicSheetOpen && owner == "settings" && requested == owner) {
+            Box(Modifier.fillMaxSize().zIndex(5f)) {
+                CachedMusicSheet(
+                    bridge = bridge,
+                    frost = frost,
+                    dark = dark,
+                    onPlayed = { app.cacheVersion++ },
+                    onDismiss = { app.cachedMusicSheetOpen = false },
                 )
             }
         }

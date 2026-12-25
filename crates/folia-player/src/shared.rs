@@ -63,6 +63,8 @@ pub struct Shared {
     /// Callbacks that ran dry mid-track since the last report, and the frames they filled with silence.
     underruns: AtomicU64,
     silent_frames: AtomicU64,
+    /// Peak absolute sample of the most recent rendered callback.
+    signal_peak: AtomicU32,
 }
 
 impl Shared {
@@ -84,6 +86,7 @@ impl Shared {
             starved: AtomicBool::new(false),
             underruns: AtomicU64::new(0),
             silent_frames: AtomicU64::new(0),
+            signal_peak: AtomicU32::new(0),
         }
     }
 
@@ -177,6 +180,14 @@ impl Shared {
     /// Returns and resets the underrun count and the silent frames since the last call.
     pub fn take_underruns(&self) -> (u64, u64) {
         (self.underruns.swap(0, Ordering::Relaxed), self.silent_frames.swap(0, Ordering::Relaxed))
+    }
+
+    pub fn set_signal_peak(&self, peak: f32) {
+        self.signal_peak.store(if peak.is_finite() { peak.max(0.0).to_bits() } else { 0 }, Ordering::Release);
+    }
+
+    pub fn signal_peak(&self) -> f32 {
+        f32::from_bits(self.signal_peak.load(Ordering::Acquire))
     }
 }
 

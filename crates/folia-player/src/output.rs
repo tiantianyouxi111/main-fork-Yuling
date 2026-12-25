@@ -77,12 +77,14 @@ where
             let mut source = first.iter().chain(second);
             let mut mono = [0.0f32; 256];
             let mut mono_len = 0usize;
+            let mut peak = 0.0f32;
             for frame in out[..available].chunks_exact_mut(channels) {
                 let mut values = [0.0f32; 32];
                 for value in values.iter_mut().take(channels) {
                     *value = *source.next().unwrap_or(&0.0);
                 }
                 let (left, right) = (values[0], values[if channels > 1 { 1 } else { 0 }]);
+                peak = peak.max(left.abs()).max(right.abs());
                 frame[0] = T::from_sample(left * volume);
                 if channels > 1 {
                     frame[1] = T::from_sample(right * volume);
@@ -101,6 +103,7 @@ where
                 push_samples(&mut tap, &mono[..mono_len]);
             }
             chunk.commit_all();
+            shared.set_signal_peak(peak);
         }
         out[available..].fill(T::EQUILIBRIUM);
         shared.add_played((available / channels) as u64);

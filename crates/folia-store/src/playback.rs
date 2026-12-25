@@ -14,6 +14,10 @@ pub struct PlaybackSettings {
     /// One quality preference for every platform (`default_audio_quality`).
     pub audio_quality: AudioQuality,
     pub netease_scrobble_enabled: bool,
+    /// Keep fully downloaded online audio under the cache directory for offline playback.
+    pub cache_online_audio: bool,
+    /// Skip a long silent tail: once the last seconds stay silent for 1.5 s, advance to the next track.
+    pub smart_transition: bool,
 }
 
 impl Default for PlaybackSettings {
@@ -24,6 +28,8 @@ impl Default for PlaybackSettings {
             repeat: Repeat::Off,
             audio_quality: AudioQuality::High,
             netease_scrobble_enabled: false,
+            cache_online_audio: true,
+            smart_transition: true,
         }
     }
 }

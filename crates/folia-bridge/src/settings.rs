@@ -140,6 +140,26 @@ impl SettingsHost {
         self.store.save(&saved).map_err(store_err)
     }
 
+    pub(crate) fn cache_online_audio(&self) -> bool {
+        self.playback.lock().cache_online_audio
+    }
+
+    pub(crate) fn set_cache_online_audio(&self, enabled: bool) -> Result<(), BridgeError> {
+        self.playback.lock().cache_online_audio = enabled;
+        let saved = self.playback.lock().clone();
+        self.store.save(&saved).map_err(store_err)
+    }
+
+    pub(crate) fn smart_transition(&self) -> bool {
+        self.playback.lock().smart_transition
+    }
+
+    pub(crate) fn set_smart_transition(&self, enabled: bool) -> Result<(), BridgeError> {
+        self.playback.lock().smart_transition = enabled;
+        let saved = self.playback.lock().clone();
+        self.store.save(&saved).map_err(store_err)
+    }
+
     fn save_general(&self) -> Result<(), BridgeError> {
         let general = self.general.lock().clone();
         self.store.save(&general).map_err(store_err)

@@ -4,6 +4,8 @@ mod audio_cache;
 mod cache_location;
 pub use cache_location::{CacheSwitch, CachedCover};
 mod audio_ranges;
+mod cached_audio;
+pub use cached_audio::CachedAudioTrack;
 mod catalog;
 pub use catalog::{Artist, TrackCatalog};
 pub mod lx;
@@ -473,6 +475,7 @@ pub fn tls_client_config() -> rustls::ClientConfig {
 impl Omni {
     /// Registers every provider compiled in; downloads go under `cache_dir/audio`, sessions under `keyring_service`.
     pub fn new(cache_dir: PathBuf, keyring_service: String) -> Result<Self, OmniError> {
+        cached_audio::cleanup_transient_audio(&cache_dir);
         let http = reqwest::Client::builder()
             .tls_backend_preconfigured(tls_client_config())
             .connect_timeout(std::time::Duration::from_secs(15))

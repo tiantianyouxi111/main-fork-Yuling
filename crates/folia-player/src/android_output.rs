@@ -130,6 +130,7 @@ unsafe extern "C" fn render(owner: *mut c_void, data: *mut f32, frames: i32, dev
     // 好处是任何旁路（系统录屏、投屏、蓝牙/车机、DP 挂不上的机型）拿到的都是正常音量。
     if c.shared.state() != PlayerState::Playing {
         c.shared.starved.store(false, Ordering::Release);
+        c.shared.set_signal_peak(0.0);
         c.ramp = 0.;
         return;
     }
@@ -171,6 +172,8 @@ unsafe extern "C" fn render(owner: *mut c_void, data: *mut f32, frames: i32, dev
         }
         c.fade = c.fade.saturating_sub(available / 2);
     }
+    let peak = out[..available].iter().fold(0.0f32, |peak, value| peak.max(value.abs()));
+    c.shared.set_signal_peak(peak);
     // 虚拟低音抬低频后峰值常越过 0dBFS，硬削波听起来就是破音；这里做一次软拐点收口。
     // 膝形用 tanh：拐点处一阶导数正好是 1，不会在 0.94 那里留一个三阶失真点（听感是发毛的沙音）；
     // 高电平平滑收敛到 1.0，而不是被压成一条死平线再硬转回线性。

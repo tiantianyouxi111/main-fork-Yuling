@@ -244,6 +244,11 @@ impl Player {
         self.shared.volume()
     }
 
+    /// Latest rendered sample peak, used by the bridge for tail-silence detection.
+    pub fn signal_peak(&self) -> f32 {
+        self.shared.signal_peak()
+    }
+
     /// Sets the output gain, clamped to `0.0..=1.0`.
     pub fn set_volume(&self, volume: f32) {
         self.shared.set_volume(volume);

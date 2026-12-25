@@ -15,6 +15,7 @@ use crate::online::{AudioFailure, AudioFn, PrefetchFn};
 use crate::{BridgeError, LibraryTrack, PlaybackIssue, PlaybackSnapshot, RepeatMode, TransportState};
 
 const MAX_UNAVAILABLE_AUTO_SKIPS: usize = 2;
+const SMART_TRANSITION_SILENCE: std::time::Duration = std::time::Duration::from_millis(1500);
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Queued {
@@ -151,6 +152,8 @@ struct Playback {
     /// the queue, so a locked phone that loses its network does not skip to the end and stop.
     retry_at: Option<std::time::Instant>,
     retry_attempt: u8,
+    smart_transition: bool,
+    tail_silence_since: Option<std::time::Instant>,
 }
 
 impl Playback {
@@ -202,6 +205,8 @@ impl Playback {
             stuck_polls: 0,
             retry_at: None,
             retry_attempt: 0,
+            smart_transition: true,
+            tail_silence_since: None,
         }
     }
 
@@ -372,6 +377,10 @@ impl Playback {
             Command::Queue(reply) => reply_send(reply, Ok(self.queue_tracks())),
             Command::PlayTracks { tracks, start, reply } => reply_send(reply, self.play_all(tracks, start)),
             Command::SetQuality { quality, reply } => reply_send(reply, self.set_quality(quality)),
+            Command::SetSmartTransition { enabled, reply } => reply_send(reply, {
+                self.set_smart_transition(enabled);
+                Ok(())
+            }),
             Command::SetPrefetchPolicy(policy) => {
                 if self.prefetch_policy != policy {
                     self.prefetch_policy = policy;
@@ -414,6 +423,47 @@ impl Playback {
         Ok(())
     }
 
+    fn set_smart_transition(&mut self, enabled: bool) {
+        if self.smart_transition != enabled {
+            self.smart_transition = enabled;
+            self.tail_silence_since = None;
+            tracing::info!(enabled, "smart transition set");
+        }
+    }
+
+    fn smart_transition_wants_advance(&mut self, status: &folia_player::Status) -> bool {
+        if !self.smart_transition || status.state != PlayerState::Playing || self.loading {
+            self.tail_silence_since = None;
+            return false;
+        }
+        let remaining = status.duration - status.position;
+        let in_tail = status.duration > 0.0
+            && status.position >= status.duration * 0.7
+            && remaining > 0.05
+            && self.queue.next_index().is_some();
+        if !in_tail || self.player.as_ref().is_some_and(Player::is_buffering) {
+            self.tail_silence_since = None;
+            return false;
+        }
+        let peak = self.player.as_ref().map(Player::signal_peak).unwrap_or(1.0);
+        if peak <= 0.001 {
+            let since = *self.tail_silence_since.get_or_insert_with(std::time::Instant::now);
+            if since.elapsed() >= SMART_TRANSITION_SILENCE {
+                self.tail_silence_since = None;
+                tracing::info!(
+                    position = status.position,
+                    duration = status.duration,
+                    peak,
+                    "smart transition: 1.5 s of tail silence; advancing"
+                );
+                return true;
+            }
+        } else {
+            self.tail_silence_since = None;
+        }
+        false
+    }
+
     fn play_all(&mut self, tracks: Vec<LibraryTrack>, start: i32) -> Result<(), BridgeError> {
         if tracks.is_empty() {
             tracing::info!("play ignored because the library is empty");
@@ -451,6 +501,7 @@ impl Playback {
 
     fn pause(&mut self) -> Result<(), BridgeError> {
         self.want_play = false;
+        self.tail_silence_since = None;
         self.retry_at = None;
         self.retry_attempt = 0;
         if let Some(player) = self.player.as_ref() {
@@ -465,6 +516,7 @@ impl Playback {
             return Err(BridgeError::Playback { reason: "invalid seek position".into() });
         }
         let seconds = seconds.max(0.0);
+        self.tail_silence_since = None;
         self.position_on_load = seconds;
         self.prefetch_ready = false;
         if self.restored || self.loading {
@@ -486,6 +538,7 @@ impl Playback {
         self.token = self.token.wrapping_add(1);
         self.loading = false;
         self.want_play = false;
+        self.tail_silence_since = None;
         self.lyrics_loading = false;
         self.restored = true;
         self.position_on_load = 0.0;
@@ -619,6 +672,11 @@ impl Playback {
             return self.request_audio(&track);
         }
         let status = self.player.as_ref().map(Player::status);
+        if let Some(status) = status
+            && self.smart_transition_wants_advance(&status)
+        {
+            return self.advance(true);
+        }
         if let Some(status) = status {
             if !self.loading
                 && !self.player.as_ref().is_some_and(Player::is_buffering)
@@ -870,11 +928,12 @@ impl Playback {
         self.lyrics_failed = false;
         self.retry_at = None;
         self.retry_attempt = 0;
+        self.tail_silence_since = None;
         self.loading = true;
         if let Some(player) = self.player.as_ref() {
             player.stop();
         }
-        if track.online_id.is_empty() && track.path.is_file() {
+        if track.path.is_file() {
             tracing::info!(title = %track.title, path = %track.path.display(), "playing");
             self.loading = false;
             let position = self.position_on_load;
@@ -1244,6 +1303,10 @@ enum Command {
         quality: AudioQuality,
         reply: Sender<Result<(), BridgeError>>,
     },
+    SetSmartTransition {
+        enabled: bool,
+        reply: Sender<Result<(), BridgeError>>,
+    },
     SetPrefetchPolicy(PrefetchPolicy),
     SetPowerSave(bool),
     Lyrics(Sender<Result<crate::LyricSnapshot, BridgeError>>),
@@ -1438,6 +1501,10 @@ impl PlaybackHost {
 
     pub(crate) fn set_quality(&self, quality: AudioQuality) -> Result<(), BridgeError> {
         self.roundtrip(|reply| Command::SetQuality { quality, reply })
+    }
+
+    pub(crate) fn set_smart_transition(&self, enabled: bool) -> Result<(), BridgeError> {
+        self.roundtrip(|reply| Command::SetSmartTransition { enabled, reply })
     }
 
     pub(crate) fn set_prefetch_policy(&self, policy: PrefetchPolicy) {

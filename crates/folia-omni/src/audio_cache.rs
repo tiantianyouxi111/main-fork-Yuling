@@ -8,6 +8,7 @@ use std::fs::File;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 const URL_TTL: Duration = Duration::from_secs(1200);
@@ -91,13 +92,28 @@ struct Entry {
 }
 type SharedEntry = Arc<tokio::sync::Mutex<Entry>>;
 
-#[derive(Default)]
 pub(crate) struct AudioCache {
     // Short-lived index lock, then one async lock per track/quality/source; unrelated songs never wait.
     entries: Mutex<VecDeque<(String, SharedEntry)>>,
-    revision: std::sync::atomic::AtomicU64,
+    revision: AtomicU64,
+    cache_online_audio: AtomicBool,
+}
+impl Default for AudioCache {
+    fn default() -> Self {
+        Self {
+            entries: Mutex::default(),
+            revision: AtomicU64::default(),
+            cache_online_audio: AtomicBool::new(true),
+        }
+    }
 }
 impl AudioCache {
+    pub(crate) fn enabled(&self) -> bool {
+        self.cache_online_audio.load(Ordering::Acquire)
+    }
+    pub(crate) fn set_enabled(&self, enabled: bool) {
+        self.cache_online_audio.store(enabled, Ordering::Release);
+    }
     pub(crate) fn clear(&self) {
         self.entries.lock().clear();
         self.invalidate();
@@ -232,6 +248,11 @@ impl Omni {
             if matches!(result, Err(OmniError::CacheMoving)) {
                 continue;
             }
+            if load != Load::Prefetch
+                && let Ok(input) = &result
+            {
+                self.remember_cached_track(track, &input.path);
+            }
             return result;
         }
     }
@@ -300,7 +321,8 @@ impl Omni {
             }
             let file = file.await?;
             validate_extension(&file.extension)?;
-            let path = dir.join(format!("{key}.{}", file.extension));
+            let name = if self.audio_cache.enabled() { key.clone() } else { transient_name() };
+            let path = dir.join(format!("{name}.{}", file.extension));
             let io_err = |source| OmniError::Io { path: path.clone(), source };
             std::fs::create_dir_all(&dir).map_err(io_err)?;
             let partial = path.with_extension("part");
@@ -328,6 +350,15 @@ impl Omni {
             source.preview && (*revision != self.audio_cache_revision() || !url_is_fresh(*at, Instant::now()))
         }) {
             entry.input = None;
+        }
+        if let Some(input) = &entry.input {
+            let completed = input.download.as_ref().is_none_or(|download| download.progress().1);
+            if completed && !input.path.is_file() {
+                // Transient streams are removed after completion, and a user may clear the cache
+                // while a completed input is still memoized.
+                entry.input = None;
+                entry.source = None;
+            }
         }
         if let Some(input) = &entry.input {
             let result = ready(input, load).await;
@@ -379,7 +410,14 @@ impl Omni {
 
     async fn download(&self, key: &str, source: &AudioSource, started: Instant) -> Result<AudioInput, OmniError> {
         validate_extension(&source.extension)?;
-        let name = if source.preview { format!("{key}-preview") } else { key.to_owned() };
+        let keep_cache = !source.preview && self.audio_cache.enabled();
+        let name = if source.preview {
+            format!("{key}-preview")
+        } else if keep_cache {
+            key.to_owned()
+        } else {
+            transient_name()
+        };
         let mut access = self.cache.writer()?;
         let dir = access.path.join("audio");
         let path = dir.join(format!("{name}.{}", source.extension));
@@ -434,7 +472,17 @@ impl Omni {
                 }
             }
             let result = result.and_then(|()| {
-                std::fs::rename(&partial, &path).map_err(|source| OmniError::Io { path: path.clone(), source })
+                std::fs::rename(&partial, &path).map_err(|source| OmniError::Io { path: path.clone(), source })?;
+                if !keep_cache
+                    && let Err(error) = std::fs::remove_file(&path)
+                {
+                    tracing::warn!(
+                        song = %key,
+                        error = &error as &dyn std::error::Error,
+                        "cannot remove transient audio file"
+                    );
+                }
+                Ok(())
             });
             if let Err(error) = &result {
                 if matches!(error, OmniError::CacheMoving) {
@@ -528,6 +576,13 @@ async fn write_download(
         "playback download complete"
     );
     Ok(())
+}
+
+static TRANSIENT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+fn transient_name() -> String {
+    let sequence = TRANSIENT_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    format!(".stream-{}-{sequence}", std::process::id())
 }
 
 fn validate_extension(extension: &str) -> Result<(), OmniError> {

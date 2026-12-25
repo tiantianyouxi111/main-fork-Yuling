@@ -41,6 +41,11 @@ class FoliaApp : Application() {
 
     internal var batchDownload by mutableStateOf<BatchDownloadRequest?>(null)
 
+    /** 设置 → 播放 → 已缓存歌曲 面板。 */
+    internal var cachedMusicSheetOpen by mutableStateOf(false)
+
+    internal var cacheVersion by mutableIntStateOf(0)
+
     @Volatile
     internal var inForeground: Boolean = true
 
