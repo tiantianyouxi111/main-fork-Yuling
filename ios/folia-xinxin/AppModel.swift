@@ -3,14 +3,21 @@ import AVFoundation
 import MediaPlayer
 import UIKit
 
-final class AppModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
-    @Published var tracks: [Track] = []
-    @Published var currentTrack: Track?
-    @Published var isPlaying = false
-    @Published var currentTime: Double = 0
-    @Published var duration: Double = 0
-    @Published var isImporting = false
-    @Published var errorMessage: String?
+extension Notification.Name {
+    static let appModelDidChange = Notification.Name("FoliaAppModelDidChange")
+    static let appModelProgressDidChange = Notification.Name("FoliaAppModelProgressDidChange")
+    static let appModelError = Notification.Name("FoliaAppModelError")
+}
+
+/// Playback and library state. Uses NotificationCenter instead of Combine/SwiftUI so it runs on iOS 12.
+final class AppModel: NSObject, AVAudioPlayerDelegate {
+    private(set) var tracks: [Track] = []
+    private(set) var currentTrack: Track?
+    private(set) var isPlaying = false
+    private(set) var currentTime: Double = 0
+    private(set) var duration: Double = 0
+    private(set) var isImporting = false
+    private(set) var errorMessage: String?
 
     private var player: AVAudioPlayer?
     private var progressTimer: Timer?
@@ -24,6 +31,49 @@ final class AppModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
 
     deinit {
         progressTimer?.invalidate()
+    }
+
+    // MARK: - Notifications
+
+    private func postChange() {
+        if Thread.isMainThread {
+            NotificationCenter.default.post(name: .appModelDidChange, object: self)
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                NotificationCenter.default.post(name: .appModelDidChange, object: self)
+            }
+        }
+    }
+
+    private func postProgress() {
+        if Thread.isMainThread {
+            NotificationCenter.default.post(name: .appModelProgressDidChange, object: self)
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                NotificationCenter.default.post(name: .appModelProgressDidChange, object: self)
+            }
+        }
+    }
+
+    func reportError(_ message: String) {
+        let deliver = { [weak self] in
+            guard let self = self else { return }
+            self.errorMessage = message
+            NotificationCenter.default.post(name: .appModelError,
+                                            object: self,
+                                            userInfo: ["message": message])
+        }
+        if Thread.isMainThread {
+            deliver()
+        } else {
+            DispatchQueue.main.async(execute: deliver)
+        }
+    }
+
+    func clearError() {
+        errorMessage = nil
     }
 
     // MARK: - Audio session / remote controls
@@ -81,7 +131,7 @@ final class AppModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     func importTracks(from urls: [URL]) {
         guard !urls.isEmpty else { return }
         isImporting = true
-        errorMessage = nil
+        postChange()
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             var added: [Track] = []
             var firstError: String?
@@ -104,17 +154,11 @@ final class AppModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
                     LibraryStore.save(self.tracks)
                 }
                 self.isImporting = false
+                NotificationCenter.default.post(name: .appModelDidChange, object: self)
                 if let firstError = firstError {
-                    self.errorMessage = firstError
+                    self.reportError(firstError)
                 }
             }
-        }
-    }
-
-    func delete(at offsets: IndexSet) {
-        for index in offsets.sorted(by: >) {
-            guard tracks.indices.contains(index) else { continue }
-            delete(tracks[index])
         }
     }
 
@@ -128,10 +172,7 @@ final class AppModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
         try? FileManager.default.removeItem(at: LibraryStore.fileURL(for: track))
         tracks.removeAll { $0.id == track.id }
         LibraryStore.save(tracks)
-    }
-
-    func clearError() {
-        errorMessage = nil
+        postChange()
     }
 
     // MARK: - Playback
@@ -139,7 +180,7 @@ final class AppModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     func play(_ track: Track) {
         let url = LibraryStore.fileURL(for: track)
         guard FileManager.default.fileExists(atPath: url.path) else {
-            errorMessage = "找不到音频文件：\(track.fileName)"
+            reportError("找不到音频文件：\(track.fileName)")
             return
         }
         do {
@@ -155,8 +196,9 @@ final class AppModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
             isPlaying = true
             startTimer()
             updateNowPlaying()
+            postChange()
         } catch {
-            errorMessage = "无法播放 \(track.title)：\(error.localizedDescription)"
+            reportError("无法播放 \(track.title)：\(error.localizedDescription)")
         }
     }
 
@@ -172,6 +214,7 @@ final class AppModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
             isPlaying = true
             startTimer()
             updateNowPlaying()
+            postChange()
         }
     }
 
@@ -180,6 +223,7 @@ final class AppModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
         isPlaying = false
         stopTimer()
         updateNowPlaying()
+        postChange()
     }
 
     func togglePlayPause() {
@@ -203,6 +247,7 @@ final class AppModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
         isPlaying = false
         stopTimer()
         updateNowPlaying()
+        postChange()
     }
 
     func next() {
@@ -237,6 +282,7 @@ final class AppModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
         player.currentTime = clamped
         currentTime = clamped
         updateNowPlaying()
+        postChange()
     }
 
     private func startTimer() {
@@ -257,13 +303,21 @@ final class AppModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
         if player.duration > 0 {
             duration = player.duration
         }
+        postProgress()
     }
 
     func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        DispatchQueue.main.async { [weak self] in
+            self?.handlePlaybackFinished(successfully: flag)
+        }
+    }
+
+    private func handlePlaybackFinished(successfully flag: Bool) {
         guard flag else {
             isPlaying = false
             stopTimer()
             updateNowPlaying()
+            postChange()
             return
         }
         guard let current = currentTrack,
@@ -271,6 +325,7 @@ final class AppModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
             isPlaying = false
             stopTimer()
             updateNowPlaying()
+            postChange()
             return
         }
         if tracks.count == 1 {
@@ -279,6 +334,7 @@ final class AppModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
             self.isPlaying = true
             startTimer()
             updateNowPlaying()
+            postChange()
             return
         }
         play(tracks[(index + 1) % tracks.count])
@@ -289,7 +345,7 @@ final class AppModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
             return
         }
-        var info: [String: Any] = [
+        let info: [String: Any] = [
             MPMediaItemPropertyTitle: track.title,
             MPMediaItemPropertyArtist: track.artist,
             MPMediaItemPropertyAlbumTitle: "folia-xinxin",
@@ -297,7 +353,6 @@ final class AppModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
             MPNowPlayingInfoPropertyElapsedPlaybackTime: currentTime,
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0
         ]
-        info[MPMediaItemPropertyPlaybackDuration] = duration
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 }

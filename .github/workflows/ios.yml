@@ -66,12 +66,15 @@ jobs:
           /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Info.plist"
           /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Info.plist"
           /usr/libexec/PlistBuddy -c "Print :UIBackgroundModes" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :MinimumOSVersion" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :UILaunchStoryboardName" "$APP/Info.plist"
+          otool -l "$APP/folia-xinxin" | grep -A5 -E 'LC_BUILD_VERSION' | head -12
           rm -rf build/ipa dist
           mkdir -p build/ipa dist
           cp -R "$APP" build/ipa/Payload-tmp
           mkdir -p build/ipa/Payload
           mv build/ipa/Payload-tmp build/ipa/Payload/folia-xinxin.app
-          (cd build/ipa && zip -qry ../../dist/folia-xinxin-ios-0.5.77-unsigned.ipa Payload)
+          (cd build/ipa && zip -qry ../../dist/folia-xinxin-ios-0.5.78-unsigned.ipa Payload)
           ls -lh dist/
 
       - name: Simulator launch smoke test and screenshot

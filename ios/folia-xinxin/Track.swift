@@ -2,7 +2,7 @@ import Foundation
 import AVFoundation
 import CoreMedia
 
-struct Track: Identifiable, Codable, Hashable {
+struct Track: Codable, Hashable {
     let id: UUID
     var fileName: String
     var title: String
