@@ -103,28 +103,6 @@ internal fun AboutSettingsSection(dark: Boolean, interactive: Boolean) {
             AboutInfo("folia-xinxin", "版本 $version", ink)
             AboutInfo("本项目基于 Folia-rust 二次开发", null, ink)
             AboutInfo("包名", context.packageName, ink)
-            var copiedGroup by remember { mutableStateOf(false) }
-            var copiedChannel by remember { mutableStateOf(false) }
-            LaunchedEffect(copiedGroup) { if (copiedGroup) { delay(1600); copiedGroup = false } }
-            LaunchedEffect(copiedChannel) { if (copiedChannel) { delay(1600); copiedChannel = false } }
-            AboutAction(
-                "用户交流群",
-                if (copiedGroup) "群号 1130479879 · 已复制" else "群号 1130479879 · 点按复制",
-                ink, accent, enabled = interactive,
-            ) {
-                val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
-                clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("folia-xinxin用户交流群", "1130479879"))
-                copiedGroup = true
-            }
-            AboutAction(
-                "QQ folia-xinxin官方频道",
-                if (copiedChannel) "频道号 pd35160550 · 已复制" else "频道号 pd35160550 · 点按复制",
-                ink, accent, enabled = interactive,
-            ) {
-                val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
-                clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("folia-xinxin QQ 官方频道", "pd35160550"))
-                copiedChannel = true
-            }
         }
     }
 }
