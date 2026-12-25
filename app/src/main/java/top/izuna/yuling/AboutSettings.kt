@@ -34,10 +34,7 @@ internal fun AboutSettingsSection(dark: Boolean, interactive: Boolean) {
     val updateSource = remember(context) { YulingUpdater.source(context) }
     val updateState by YulingUpdater.ui.collectAsState()
     val updating = updateState.phase == YulingUpdater.Phase.CHECKING || updateState.phase == YulingUpdater.Phase.DOWNLOADING
-    var licenseDoc by remember { mutableStateOf<LicenseDoc?>(null) }
-
-    licenseDoc?.let { doc -> LicenseDocumentView(doc, dark) { licenseDoc = null } }
-    if (licenseDoc == null) Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         WindowGroup(null, dark) {
             Column(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 BasicText("folia-xinxin v$version", style = TextStyle(
@@ -106,7 +103,6 @@ internal fun AboutSettingsSection(dark: Boolean, interactive: Boolean) {
             AboutInfo("folia-xinxin", "版本 $version", ink)
             AboutInfo("本项目基于 Folia-rust 二次开发", null, ink)
             AboutInfo("包名", context.packageName, ink)
-            AboutInfo("许可", "GNU Affero General Public License v3.0", ink)
             var copiedGroup by remember { mutableStateOf(false) }
             var copiedChannel by remember { mutableStateOf(false) }
             LaunchedEffect(copiedGroup) { if (copiedGroup) { delay(1600); copiedGroup = false } }
@@ -128,31 +124,6 @@ internal fun AboutSettingsSection(dark: Boolean, interactive: Boolean) {
                 val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
                 clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("folia-xinxin QQ 官方频道", "pd35160550"))
                 copiedChannel = true
-            }
-        }
-        WindowGroup("开源许可", dark) {
-            LicenseDoc.entries.forEach { doc ->
-                AboutAction(
-                    doc.title,
-                    when (doc) {
-                        LicenseDoc.Notice -> "修改日期与逐条改动，AGPL-3.0 第 5(a) 条要求的显著通知"
-                        LicenseDoc.License -> "GNU Affero General Public License v3.0 全文"
-                        LicenseDoc.ThirdParty -> "上游项目、内置源码、Rust 与 Android 依赖、预编译库、素材"
-                    },
-                    ink, accent, enabled = interactive,
-                ) { licenseDoc = doc }
-            }
-            AboutAction(
-                "源代码",
-                "github.com/tiantianyouxi111/main-fork-Yuling · 与安装包版本对应，AGPL-3.0 要求一并提供",
-                ink, accent, enabled = interactive,
-            ) {
-                runCatching {
-                    context.startActivity(android.content.Intent(
-                        android.content.Intent.ACTION_VIEW,
-                        android.net.Uri.parse("https://github.com/tiantianyouxi111/main-fork-Yuling"),
-                    ))
-                }
             }
         }
     }
