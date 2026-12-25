@@ -133,7 +133,7 @@ internal fun HomePage(
         wallItems(tab, shell.tracks, home, signedIn)
     }
     // 主页没有卡片墙时（未连接平台、本地库为空等）也要有搜索入口：注册一个空列表的首页
-    // 搜索会话，顶部胶囊就能出来，打开后默认落在「全网搜索」。
+    // 搜索会话，顶部胶囊就能出来，只搜索当前主页列表。
     val navigation = LocalCornerNavigation.current
     val playRef = rememberUpdatedState(onPlay)
     val emptyWall = items.isEmpty()
