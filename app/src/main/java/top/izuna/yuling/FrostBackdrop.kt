@@ -167,7 +167,8 @@ internal fun Modifier.frostedBackdrop(
     // 增加少量面纱（tint + shade）与 2.4dp 去噪模糊，保证前景文字可读、玻璃仍有层次。
     val tint = MaterialTheme.colorScheme.surfaceContainer.copy(
         alpha = when {
-            !lens -> if (dark) .70f else .63f
+            // 关闭液态玻璃（普通毛玻璃）：手机面板接近全屏，底色略加厚，避免背景文字透出。
+            !lens -> if (phone) (if (dark) .76f else .68f) else (if (dark) .70f else .63f)
             phone -> if (dark) .12f else .18f
             else -> if (dark) .03f else .02f
         }
@@ -186,7 +187,9 @@ internal fun Modifier.frostedBackdrop(
         // Clear lens: only a hair of blur so reflected background text stays legible. The
         // neighborhood is captured at 75 % instead of half resolution; the old 50 % + 4 dp blur
         // made the text behind the glass look visibly out of focus on device.
-        val blurRadius = (if (lens) (if (phone) 2.4.dp else 1.4.dp) else 20.dp).toPx()
+        // 液态玻璃：平板 1.4dp / 手机 2.4dp 清晰薄雾；关闭液态玻璃：恢复原版高斯毛玻璃，
+        // 手机面板更大更满，模糊半径加厚到 28dp，确保背景文字不会清晰透出。
+        val blurRadius = (if (lens) (if (phone) 2.4.dp else 1.4.dp) else (if (phone) 28.dp else 20.dp)).toPx()
         val overscan = maxOf(28.dp.toPx(), blurRadius * 2.5f)
         val width = size.width + overscan * 2
         val height = size.height + overscan * 2

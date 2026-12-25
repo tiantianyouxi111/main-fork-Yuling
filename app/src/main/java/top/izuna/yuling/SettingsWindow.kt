@@ -189,7 +189,7 @@ private fun SettingsBody(bridge: FoliaBridge,dark: Boolean,interactive: Boolean,
                     )
                     SettingsToggle(
                         "液态玻璃",
-                        "设置、账户和播放控制按钮使用平面液态玻璃：透明毛玻璃、镜面高光与单层边框；低配机卡顿时可关闭",
+                        "设置、账户和播放控制按钮使用平面液态玻璃：透明毛玻璃、镜面高光与单层边框；关闭后恢复原版高斯毛玻璃（手机模糊更强）",
                         app.displaySettings.liquidGlassEnabled,
                         dark,
                     ) { enabled ->

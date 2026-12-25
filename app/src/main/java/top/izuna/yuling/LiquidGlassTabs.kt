@@ -7,14 +7,19 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
@@ -396,6 +401,50 @@ internal fun LiquidGlassSectionRail(
     val lastIndex = sections.size - 1
     val selectedIndex = sections.indexOfFirst { it.first == selectedId }.coerceAtLeast(0)
 
+    // 关闭液态玻璃：恢复原版平面栏目标签，不绘制水滴/拖尾/水桥，也不拦截页面滚动。
+    if (!liquid) {
+        Column(
+            modifier.width(railW).height(totalH).selectableGroup(),
+            verticalArrangement = Arrangement.spacedBy(gap),
+        ) {
+            sections.forEach { (id, label) ->
+                val active = id == selectedId
+                val source = remember(id) { MutableInteractionSource() }
+                val itemShape = RoundedCornerShape(if (phone) 12.dp else 14.dp)
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(itemH)
+                        .clip(itemShape)
+                        .background(if (active) accent.copy(alpha = 0.13f) else Color.Transparent)
+                        .semantics {
+                            role = Role.Tab
+                            selected = active
+                            contentDescription = label
+                        }
+                        .springPress()
+                        .clickable(interactionSource = source, indication = null, role = Role.Tab) {
+                            if (id != selectedId) onSelect(id)
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = label,
+                        color = if (active) accent else ink.copy(alpha = 0.62f),
+                        fontSize = if (phone) 13.sp else 14.sp,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                        lineHeight = if (phone) 18.sp else 20.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            }
+        }
+        return
+    }
+
     val itemHPx = with(density) { itemH.toPx() }
     val pitchPx = with(density) { (itemH + gap).toPx() }
     val railWPx = with(density) { railW.toPx() }
@@ -726,6 +775,63 @@ internal fun <T> LiquidGlassSegmentedControl(
     val segWeights = remember(options.size, weights) {
         (weights ?: List(options.size) { 1f }).map { it.coerceAtLeast(0.1f) }
     }
+
+    // 关闭液态玻璃：恢复原版平面分段胶囊，选中项直接用普通底色，无水滴形变与残留。
+    if (!liquid) {
+        val outerShape = RoundedCornerShape(50)
+        Box(
+            modifier
+                .width(width)
+                .height(height)
+                .clip(outerShape)
+                .background(if (dark) Color.White.copy(alpha = 0.068f) else Color.Black.copy(alpha = 0.055f))
+                .border(
+                    0.5.dp,
+                    Color.White.copy(alpha = if (dark) 0.10f else 0.38f),
+                    outerShape,
+                )
+                .selectableGroup()
+                .padding(3.dp),
+        ) {
+            Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+                options.forEachIndexed { i, (id, label) ->
+                    val active = i == selectedIndex
+                    val source = remember(i) { MutableInteractionSource() }
+                    Box(
+                        Modifier
+                            .weight(segWeights[i])
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(50))
+                            .background(if (active) accent.copy(alpha = 0.13f) else Color.Transparent)
+                            .semantics(mergeDescendants = true) {
+                                role = Role.Tab
+                                this.selected = active
+                                contentDescription = "$controlDescription，$label"
+                            }
+                            .springPress()
+                            .clickable(interactionSource = source, indication = null, role = Role.Tab) {
+                                if (!active) onSelect(id)
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = label,
+                            color = if (active) accent else ink.copy(alpha = 0.56f),
+                            fontSize = 12.sp,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                            lineHeight = 18.sp,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+            }
+        }
+        return
+    }
+
     val widthPx = with(density) { width.toPx() }
     val heightPx = with(density) { height.toPx() }
     val padPx = with(density) { 3.dp.toPx() }
