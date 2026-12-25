@@ -83,6 +83,15 @@ RELEASE_KEY_PASSWORD=...
 - 本仓库即为对应源码；若你分发 APK，请同时给出本仓库地址。
 - 请勿移除源码文件头部的上游版权信息。
 
+## 致谢
+
+液态玻璃与水滴镜片控件的实现思路参考了以下两位作者的开源项目，感谢分享：
+
+- [yinzige/liquid-glass](https://github.com/yinzige/liquid-glass)：液态玻璃底栏、镜片跟手拖动与吸附、光学场与背景折射思路。
+- [Kyant0/AndroidLiquidGlass](https://github.com/Kyant0/AndroidLiquidGlass)：Lens 折射、色散、圆角矩形折射与玻璃材质分层思路。
+
+本项目未直接引入上述项目的二进制库或源码，相关视觉效果是结合本项目的 Compose/Kotlin 与 Rust 渲染结构重新实现的；两个项目的著作权与许可归各自作者所有。
+
 ## 商标与第三方
 
 - `folia-xinxin` 名称与图标由本项目维护者提供。
