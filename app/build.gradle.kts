@@ -154,7 +154,7 @@ android {
     buildToolsVersion = libs.versions.buildTools.get()
     defaultConfig {
         // 独立包名：与上游屿灵（top.izuna.Yuling）长期并存安装，不互相覆盖。
-        applicationId = "top.izuna.yuling.xinxin"
+        applicationId = "top.izuna.mainyuling.foliaxinxin"
         minSdk = minimumSdk
         targetSdk = libs.versions.targetSdk.get().toInt()
         versionCode = configuredVersionCode
