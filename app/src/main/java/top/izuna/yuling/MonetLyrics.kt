@@ -84,7 +84,6 @@ internal fun MonetLyrics(bridge: FoliaBridge, playback: PlaybackSnapshot, dark: 
     val isNebbia = settings.style == "nebbia"
     val isCandy = settings.style == "candy"
     val isHanabi = settings.style == "hanabi"
-    val isStamp = settings.style == "stamp"
     // 糖果派对的画布是常驻的：换歌时别把「加载中」整屏糊回去，等引擎自己报状态。
     var status by remember(if (isCandy) Unit else source) { mutableIntStateOf(0) }
     val viewport = LocalLyricsViewport.current
@@ -101,7 +100,6 @@ internal fun MonetLyrics(bridge: FoliaBridge, playback: PlaybackSnapshot, dark: 
     val ground = when {
         candyStage -> Color(0xFF0D0A18)
         isNebbia -> Color(0xFF0A0D14)
-        isStamp -> Color(0xFFBED4E2)
         dark -> Color(0xFF09090B)
         else -> Color(0xFFF9F7F3)
     }
@@ -191,14 +189,6 @@ internal fun MonetLyrics(bridge: FoliaBridge, playback: PlaybackSnapshot, dark: 
                     },
                     onFailure = { message -> failure = message },
                 )
-            } else if (isStamp) {
-                StampLyrics(
-                    bridge = bridge,
-                    playback = playback,
-                    options = settings.stamp,
-                    onStatus = { result -> status = result; onStatus(result) },
-                    modifier = Modifier.fillMaxSize(),
-                )
             } else if (candyStage) {
                 CandyLyrics(
                     bridge = bridge,
@@ -258,7 +248,7 @@ internal fun MonetLyrics(bridge: FoliaBridge, playback: PlaybackSnapshot, dark: 
                 }
             }
             // Nebbia handles taps across the whole glass; portrait Monet handles blank-area taps inside MonetPosterView so lyrics stay scrollable when chrome is hidden. The candy scene has nothing to scroll, so it toggles the chrome from a full-size catcher.
-            if (controlsVisible && (isNebbia || candyStage || isStamp) && (tapToHideEnabled || chromeHidden)) {
+            if (controlsVisible && (isNebbia || candyStage) && (tapToHideEnabled || chromeHidden)) {
                 Box(Modifier.fillMaxSize().pointerInput(navigation, isNebbia, candyStage, tapToHideEnabled) {
                     detectTapGestures {
                         navigation?.let { nav ->

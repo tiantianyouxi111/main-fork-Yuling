@@ -91,7 +91,6 @@ internal object LyricsStyleStore {
                 "hanabi" -> "hanabi"
                 "cadenza" -> "cadenza"
                 "diorama" -> "diorama"
-                "stamp" -> "stamp"
                 else -> "monet"
             }
         }
@@ -105,7 +104,6 @@ internal object LyricsStyleStore {
             "hanabi" -> "hanabi"
             "cadenza" -> "cadenza"
             "diorama" -> "diorama"
-            "stamp" -> "stamp"
             else -> "monet"
         }
         loaded = true
@@ -212,33 +210,6 @@ internal class MonetPreferences(context: Context) {
         portraitOffset = store.getFloat("offset", 0f),
         rainbowBars = store.getBoolean("rainbowBars", false)))
         private set
-
-    /** 邮票样式的字号与当前行渐变两色。 */
-    var stamp by mutableStateOf(
-        StampOptions(
-            fontScale = store.getFloat("stampFontScale", 1f),
-            fontScaleWide = store.getFloat("stampFontScaleWide", store.getFloat("stampFontScale", 1f)),
-            sungColor = dropLegacyStampColor(store.getString("stampSungColor", "").orEmpty()),
-            unsungColor = dropLegacyStampColor(store.getString("stampUnsungColor", "").orEmpty()),
-            spectrumColor = store.getString("stampSpectrumColor", "").orEmpty(),
-        )
-    )
-        private set
-
-    /** 旧版的粉紫渐变默认值不是用户选的颜色，读到就当空，回落到莫奈默认。 */
-    private fun dropLegacyStampColor(v: String): String =
-        if (v.equals("#F2A6DC", true) || v.equals("#B48BE6", true)) "" else v
-
-    fun updateStamp(next: StampOptions) {
-        stamp = next
-        store.edit()
-            .putFloat("stampFontScale", next.fontScale)
-            .putFloat("stampFontScaleWide", next.fontScaleWide)
-            .putString("stampSungColor", next.sungColor)
-            .putString("stampUnsungColor", next.unsungColor)
-            .putString("stampSpectrumColor", next.spectrumColor)
-            .apply()
-    }
 
     /** 莫奈歌词页底部往上飘的浮尘，配色跟光丝浮光同一套。 */
     var particleDrift by mutableStateOf(store.getBoolean("particleDrift", false))
@@ -542,7 +513,6 @@ internal fun LyricsSettingsContent(
         val isNebbia = style == "nebbia"
         val isCandy = style == "candy"
         val isHanabi = style == "hanabi"
-        val isStamp = style == "stamp"
         val isCadenza = style == "cadenza"
         val isDiorama = style == "diorama"
         val nebbia = settings.nebbia
@@ -691,46 +661,6 @@ internal fun LyricsSettingsContent(
                                 onDone = onClose,
                             )
                         }
-                    } else if (isStamp) {
-                        LyricsCardGroup("邮票") {
-                            LyricsSlider("竖屏字号", "${(settings.stamp.fontScale * 100).roundToInt()}%",
-                                settings.stamp.fontScale, .7f..1.5f) {
-                                settings.updateStamp(settings.stamp.copy(fontScale = (it * 20).roundToInt() / 20f))
-                            }
-                            LyricsDivider()
-                            LyricsSlider("横屏字号", "${(settings.stamp.fontScaleWide * 100).roundToInt()}%",
-                                settings.stamp.fontScaleWide, .7f..1.5f) {
-                                settings.updateStamp(settings.stamp.copy(fontScaleWide = (it * 20).roundToInt() / 20f))
-                            }
-                            LyricsDivider()
-                            Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp)) {
-                                LyricColorRow("已唱颜色", settings.stamp.sungColor.ifBlank { "#1C1917" }) {
-                                    settings.updateStamp(settings.stamp.copy(sungColor = it.ifBlank { "#1C1917" }))
-                                }
-                                Spacer(Modifier.height(8.dp))
-                                LyricColorRow("未唱颜色", settings.stamp.unsungColor.ifBlank { "#8A8785" }) {
-                                    settings.updateStamp(settings.stamp.copy(unsungColor = it.ifBlank { "#8A8785" }))
-                                }
-                                Spacer(Modifier.height(8.dp))
-                                LyricColorRow("节奏频谱条颜色", settings.stamp.spectrumColor.ifBlank { "#44403C" }) {
-                                    settings.updateStamp(settings.stamp.copy(spectrumColor = it.ifBlank { "#44403C" }))
-                                }
-                                Spacer(Modifier.height(8.dp))
-                                Text(
-                                    "唱到的字用已唱颜色，还没唱到的用未唱颜色；留空就是莫奈默认（已唱 #1C1917、未唱 #8A8785）。节奏频谱条会跟着鼓点起伏，填 #RRGGBB 就能换色",
-                                    fontSize = 11.sp,
-                                    color = LocalContentColor.current.copy(alpha = 0.5f),
-                                    modifier = Modifier.padding(top = 8.dp, start = 38.dp),
-                                )
-                            }
-                        }
-                        LyricsFooterActions(
-                            resetEnabled = true,
-                            onReset = {
-                                settings.updateStamp(StampOptions())
-                            },
-                            onDone = onClose,
-                        )
                     } else if (isCandy) {
                         LyricsCardGroup("糖果派对") {
                             LyricsSlider("穿梭速度", "${(candy.flightSpeed * 100).roundToInt()}%",
@@ -1066,17 +996,6 @@ private fun LyricsStylePicker(style: String, onSelect: (String) -> Unit) {
                 onClick = { onSelect("diorama") },
             )
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            StylePreviewCard(
-                title = "邮票",
-                subtitle = "Stamp",
-                selected = style == "stamp",
-                variant = "stamp",
-                modifier = Modifier.weight(1f),
-                onClick = { onSelect("stamp") },
-            )
-            Box(Modifier.weight(1f))
-        }
     }
 }
 
@@ -1094,7 +1013,6 @@ private fun StylePreviewCard(
     val hanabi = variant == "hanabi"
     val cadenza = variant == "cadenza"
     val diorama = variant == "diorama"
-    val stamp = variant == "stamp"
     val darkPreview = nebbia || hanabi || cadenza || diorama
     val accent = MaterialTheme.colorScheme.primary
     val borderColor by animateColorAsState(
@@ -1113,19 +1031,16 @@ private fun StylePreviewCard(
         hanabi -> Brush.linearGradient(listOf(Color(0xFF0B0D24), Color(0xFF1B1F44), Color(0xFF2A1B3D)))
         cadenza -> Brush.linearGradient(listOf(Color(0xFF121726), Color(0xFF20223A), Color(0xFF2D2742)))
         diorama -> Brush.linearGradient(listOf(Color(0xFF060A15), Color(0xFF0D1730), Color(0xFF181437)))
-        stamp -> Brush.linearGradient(listOf(Color(0xFFE9F2F7), Color(0xFFC6DBE8), Color(0xFF8FA9BD)))
         else -> Brush.linearGradient(listOf(Color(0xFFFBF9F5), Color(0xFFF1ECE2)))
     }
     val textPrimary = when {
         darkPreview -> Color(0xFFF4F6FA)
         candy -> Color(0xFF3B2B3F)
-        stamp -> Color(0xFF20272E)
         else -> Color(0xFF1C1917)
     }
     val textSecondary = when {
         darkPreview -> Color(0xFFA8B5CC)
         candy -> Color(0xFF8A6E93)
-        stamp -> Color(0xFF66737F)
         else -> Color(0xFF78716C)
     }
     Box(
