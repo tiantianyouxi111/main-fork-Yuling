@@ -1,0 +1,20 @@
+name: iOS12 Probe
+on: push
+jobs:
+  probe26:
+    runs-on: macos-26-intel
+    steps:
+      - name: List Xcodes and SDKs
+        run: |
+          ls -1 /Applications | head -30
+          xcodebuild -showsdks
+          xcrun simctl list runtimes
+  probe15:
+    runs-on: macos-15-intel
+    steps:
+      - name: List Xcodes and SDKs
+        run: |
+          ls -1 /Applications | head -30
+          xcodebuild -version
+          xcodebuild -showsdks
+          xcrun simctl list runtimes
