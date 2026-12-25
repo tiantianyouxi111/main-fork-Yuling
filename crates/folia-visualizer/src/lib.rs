@@ -63,6 +63,8 @@ pub struct Scene<'a> {
     pub album: std::borrow::Cow<'a, str>,
     /// Cover or uploaded portrait, already decoded.
     pub portrait: Option<Handle>,
+    /// 歌词页自定义背景（相册里的图片，或视频的最新一帧），按 object-cover 铺满画布垫在样式下面。
+    pub backdrop_image: Option<Handle>,
     /// Style-picker and workbench pictures use Monet's static spectrum. Playback reads `audio`.
     pub preview: bool,
     /// Loudness for this frame. Bands are 0–255, the same scale as the original byte analyser.
@@ -217,6 +219,9 @@ impl Scene<'_> {
         if self.backdrop {
             frame.fill_rectangle(iced_core::Point::ORIGIN, target, color(self.theme.background, 1.0));
         }
+        if let Some(picture) = self.backdrop_image.as_ref() {
+            draw_cover(frame, picture, target);
+        }
         if (place.scale - 1.0).abs() > f32::EPSILON {
             frame.translate(place.offset);
             frame.scale(place.scale);
@@ -234,6 +239,26 @@ impl Scene<'_> {
             Style::Diorama => styles::diorama::draw(self, &mut state.diorama.borrow_mut(), frame, size),
         }
     }
+}
+
+/// 铺一张图：object-cover，超出画布的部分裁掉，尺寸不知道就什么都不画。
+pub(crate) fn draw_cover(frame: &mut Frame, handle: &Handle, target: Size) {
+    let (width, height) = match handle {
+        Handle::Rgba { width, height, .. } => (*width as f32, *height as f32),
+        _ => return,
+    };
+    if width <= 0.0 || height <= 0.0 || target.width <= 0.0 || target.height <= 0.0 {
+        return;
+    }
+    let aspect = width / height;
+    let cover = if aspect > target.width / target.height {
+        let w = target.height * aspect;
+        Rectangle { x: (target.width - w) / 2.0, width: w, ..Rectangle::with_size(target) }
+    } else {
+        let h = target.width / aspect;
+        Rectangle { y: (target.height - h) / 2.0, height: h, ..Rectangle::with_size(target) }
+    };
+    frame.draw_image(cover, canvas::Image::new(handle.clone()));
 }
 
 /// Stage-to-widget transform of a scene's frame. `Frame::with_clip` drafts start untransformed, so a style that clips

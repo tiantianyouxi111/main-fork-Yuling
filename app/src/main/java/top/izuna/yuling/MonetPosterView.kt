@@ -3,6 +3,9 @@ package top.izuna.yuling
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
+import android.view.MotionEvent
 import android.view.View
 import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
@@ -85,6 +88,24 @@ internal object MonetRainbow {
 /** Both children share the poster's pixel coordinate system. The ticker owns only the lyric rail. */
 internal class MonetPosterView(context: Context, bridge: FoliaBridge) : FrameLayout(context) {
     val poster = MonetView(context, bridge)
+
+    /** 自定义歌词颜色：已唱、未唱各一色，只换歌词行，歌名歌手仍是主题色。 */
+    fun applyLyricColor(activeHex: String, pendingHex: String) {
+        val active = parseLyricColor(activeHex) ?: 0
+        val pending = parseLyricColor(pendingHex) ?: 0
+        if (customLyricColor == active && customPendingColor == pending) return
+        customLyricColor = active
+        customPendingColor = pending
+        ticker?.setCustomLyricColor(active, pending)
+    }
+
+    /** 画布下面垫了自定义背景时，让 Rust 把纸色清成全透明。 */
+    fun paperTransparent(on: Boolean) = poster.paperTransparent(on)
+
+    /** 自定义背景：把 Kotlin 磨好砂的一帧交给原生铺在画布最底下。 */
+    fun backdropFrame(width: Int, height: Int, pixels: ByteArray) = poster.backdropFrame(width, height, pixels)
+
+    fun clearBackdrop() = poster.backdropFrame(0, 0, ByteArray(0))
     private val transitionSnapshot = ImageView(context).apply {
         scaleType = ImageView.ScaleType.FIT_XY
         alpha = 0f
@@ -100,6 +121,13 @@ internal class MonetPosterView(context: Context, bridge: FoliaBridge) : FrameLay
     }
     private var snapshotBitmap: Bitmap? = null
     private var ticker: NowPlayingLyricsTickerView? = null
+    /** 紫金歌词：只有莫奈并且用户开了开关才把字色换成岚紫/谷金。 */
+    private var duoToneLyrics = false
+    private var customLyricColor = 0
+    private var customPendingColor = 0
+    /** 底部往上飘的浮尘：莫奈歌词页的选择项，颜色跟光丝浮光走。 */
+    private val dust = LyricDustLayer(context)
+    private var particleDrift = false
     private var tickerShown = false
     private var rainbowEnabled = false
     private var rainbowPerChar = true
@@ -130,7 +158,11 @@ internal class MonetPosterView(context: Context, bridge: FoliaBridge) : FrameLay
     private val railClock get() = android.view.Choreographer.getInstance()
     private val railFrame = object : android.view.Choreographer.FrameCallback {
         override fun doFrame(now: Long) {
-            val dt = if (railFrameTime == 0L) 1.0/60.0 else (now-railFrameTime)/1e9
+            // dt 必须夹住：掉一帧、GC 卡一下或切回前台时 now-railFrameTime 可能是几百毫秒，
+            // 弹簧用这么大的步长走一步会直接过冲，那块歌词就整体上下弹一下——正是"整块抖"。
+            // 上限按 40fps 给，慢一点也比过冲强；下限防 0。
+            val dt = if (railFrameTime == 0L) 1.0 / 120.0
+                     else ((now - railFrameTime) / 1e9).coerceIn(1.0 / 240.0, 1.0 / 40.0)
             railFrameTime = now
             var moving = false
             for (i in 0..4) moving = MotionKernel.travel(railMotion[i], railTarget[i], dt, 14.0, true) || moving
@@ -143,13 +175,18 @@ internal class MonetPosterView(context: Context, bridge: FoliaBridge) : FrameLay
     private fun applyRailTransform() {
         ticker?.apply {
             pivotX = 0f; pivotY = 0f
-            translationX = (railMotion[0][0]-railTarget[0]).toFloat()
-            translationY = (railMotion[1][0]-railTarget[1]).toFloat()
             // Preserve glyph proportions. The viewport changes independently of font
             // scale; stretching a portrait-height rail into landscape distorts text.
             val fontScale = (railMotion[4][0]/railTarget[4].coerceAtLeast(1.0)).toFloat().coerceAtLeast(.01f)
-            scaleX = fontScale
-            scaleY = fontScale
+            // 收尾时 1.0x 常常是 0.99998 这种值。只要不是整 1，View 就会走一遍变换矩阵，整块
+            // 字形每帧重新采样——看着就是字在原地抖。足够接近就落回精确的 1 / 0。
+            val settledScale = if (Math.abs(fontScale - 1f) < 0.002f) 1f else fontScale
+            val tx = (railMotion[0][0]-railTarget[0]).toFloat().let { if (Math.abs(it) < 0.5f) 0f else it }
+            val ty = (railMotion[1][0]-railTarget[1]).toFloat().let { if (Math.abs(it) < 0.5f) 0f else it }
+            translationX = tx
+            translationY = ty
+            scaleX = settledScale
+            scaleY = settledScale
             railClip.set(0, 0, (railMotion[2][0]/fontScale).roundToInt().coerceAtLeast(1),
                 (railMotion[3][0]/fontScale).roundToInt().coerceAtLeast(1))
             clipBounds = if (railAnimating) railClip else null
@@ -178,6 +215,8 @@ internal class MonetPosterView(context: Context, bridge: FoliaBridge) : FrameLay
         AppStrings.init(context)
         addView(poster, LayoutParams(-1, -1))
         addView(transitionSnapshot, LayoutParams(-1, -1))
+        // 浮尘压在频谱之上、歌词之下：小粒子不会挡字。
+        addView(dust, LayoutParams(-1, -1))
         addView(focusOverlay, LayoutParams(-1, -1))
         poster.onRail = { geometry, lines ->
             if (geometry != null) bounds = geometry
@@ -221,6 +260,7 @@ internal class MonetPosterView(context: Context, bridge: FoliaBridge) : FrameLay
             // Portrait lyric rows are large and close together; keep waiting lines crisp instead
             // of applying the landscape depth blur that made them unreadable.
             it.setLyricsDepthBlurEnabled(viewport.landscape)
+            it.setCustomLyricColor(customLyricColor, customPendingColor)
             it.setOnLyricSeekListener { ms -> seekSnapPending = true; poster.seek(ms) }
             it.setOnBlankTapListener { poster.onBackgroundTap() }
             addView(it, LayoutParams(0, 0))
@@ -263,13 +303,27 @@ internal class MonetPosterView(context: Context, bridge: FoliaBridge) : FrameLay
         params.leftMargin = rect[0].roundToInt()
         params.topMargin = rect[1].roundToInt()
         params.gravity = android.view.Gravity.LEFT or android.view.Gravity.TOP
+        // 这份 bounds 是 Rust 每帧测量出来的浮点值，会带着零点几像素的抖动。以前这里按 double
+        // 精确比较，只要有一位小数变了就算"动了"：于是每 250 ms 一次的轮询都会重新赋一次
+        // layoutParams（整块重排）并重启弹簧动画。动画期间又对整块歌词做非 1.0 的缩放，字形每帧
+        // 重新采样，看上去就是文字在原地抖。现在按「整数位置 + 0.5px 字号」判等。
+        val lyricPx = Math.round(rect[4] * 2.0) / 2.0
         val targets = doubleArrayOf(params.leftMargin.toDouble(), params.topMargin.toDouble(),
-            params.width.toDouble(), params.height.toDouble(), rect[4].toDouble())
-        val changed = !targets.contentEquals(railTarget)
-        for (i in 0..4) {
+            params.width.toDouble(), params.height.toDouble(), lyricPx)
+        var changed = false
+        for (i in 0..3) {
+            if (Math.abs(targets[i] - railTarget[i]) > 0.001) changed = true
+        }
+        for (i in 0..3) {
             railTarget[i] = targets[i]
             if (!railInitialized || !rowsReady) { railMotion[i][0] = targets[i]; railMotion[i][1] = 0.0 }
         }
+        // 字号绝不进弹簧：以前它是 railMotion[4]，字号一变（哪怕只有 0.5px）整块歌词就会被
+        // scale 一次，字形每帧重新采样——低端机上就是"整块文字在原地抖"。字号交给
+        // setMonetTextSize 直接重排版，这里只把弹簧的分子分母同时对齐，让 fontScale 恒为 1。
+        railTarget[4] = targets[4]
+        railMotion[4][0] = targets[4]
+        railMotion[4][1] = 0.0
         railInitialized = true
         if (changed) view.layoutParams = params
         if (changed && rowsReady && !railAnimating) {
@@ -281,7 +335,7 @@ internal class MonetPosterView(context: Context, bridge: FoliaBridge) : FrameLay
         view.setMonetTextSize(rect[4], rect[5], viewport.landscape)
     }
 
-    fun update(song: ArtworkOwner?, snapshot: PlaybackSnapshot, night: Boolean, style: String, options: MonetOptions, nebbia: NebbiaOptions, visible: Boolean, viewport: LyricsViewport, perCharRainbow: Boolean = true, customBackground: Boolean = false, frameRate: Int = 60) {
+    fun update(song: ArtworkOwner?, snapshot: PlaybackSnapshot, night: Boolean, style: String, options: MonetOptions, nebbia: NebbiaOptions, visible: Boolean, viewport: LyricsViewport, perCharRainbow: Boolean = true, customBackground: Boolean = false, frameRate: Int = 60, drift: Boolean = false) {
         this.viewport = viewport
         ticker?.setLyricsDepthBlurEnabled(viewport.landscape)
         val changed = owner != song
@@ -338,7 +392,19 @@ internal class MonetPosterView(context: Context, bridge: FoliaBridge) : FrameLay
             if (snap) ticker?.snapToPosition(position, lyricPlaying)
             else ticker?.setPlaybackState(position, lyricPlaying)
         }
+        particleDrift = drift
+        placeDust()
         poster.update(song, night, playing, style, options, nebbia, visible, viewport, customBackground, frameRate)
+    }
+
+    /** 浮尘只在莫奈歌词页、开关打开、页面可见时出来；暂停就停在半空不往回跳。 */
+    private fun placeDust() {
+        dust.applyPalette(FoliaApp.from(context).displaySettings.silkPalette, dark)
+        val on = style == "monet" && particleDrift && active
+        if (dust.visibility != if (on) View.VISIBLE else View.GONE) {
+            dust.visibility = if (on) View.VISIBLE else View.GONE
+        }
+        dust.setDrifting(on && playing)
     }
 
     private fun publish() {

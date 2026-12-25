@@ -35,6 +35,7 @@ reqwest.workspace = true
 ring.workspace = true
 rquickjs.workspace = true
 rsa.workspace = true
+getrandom.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

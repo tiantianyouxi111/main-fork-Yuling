@@ -33,9 +33,19 @@ pub struct Cache {
     hangers: Vec<(([u32; 6], folia_core::Rgb), Handle)>,
     /// Wall clock of the latest frame, for the hanger's pulse.
     now: Option<Instant>,
+    /// 入场动画的单调时钟：只增不减，往回 seek 不会让整页重播入场。
+    intro: f64,
 }
 
 impl Cache {
+    /// 入场动画按"页面打开后走过的时间"播，不按歌曲时间。
+    fn intro_time(&mut self, time: f64) -> f64 {
+        if time > self.intro {
+            self.intro = time;
+        }
+        self.intro
+    }
+
     pub(super) fn needs_frame(&self, now: Instant) -> bool {
         self.pin.editing.is_some()
             || self.rail.needs_frame(now)
@@ -108,8 +118,9 @@ impl Pin {
 pub fn draw(scene: &Scene<'_>, cache: &mut Cache, frame: &mut Frame, size: Size, place: Place) {
     let offset = cache.pin.offset(tuning::offset(&scene.tuning));
     let layout = layout::layout(scene, size, offset);
-    heading(frame, scene, cache, &layout, place);
-    foreground(scene, cache, frame, &layout, place);
+    let intro = cache.intro_time(scene.time);
+    heading(frame, scene, cache, &layout, place, intro);
+    foreground(scene, cache, frame, &layout, place, intro);
 }
 
 /// The mobile player has a dedicated full-size surface. Keep the title, its shadow and
@@ -125,6 +136,7 @@ pub(crate) fn player_geometry(
     use std::hash::{DefaultHasher, Hash, Hasher};
     let offset = cache.pin.offset(tuning::offset(&scene.tuning));
     let layout = layout::layout(scene, size, offset);
+    let intro = cache.intro_time(scene.time);
     let mut key = DefaultHasher::new();
     (&scene.title, &scene.artist, &scene.album, scene.monet.typography.fingerprint(), scene.backdrop).hash(&mut key);
     for ink in [scene.theme.primary, scene.theme.secondary, scene.theme.background] {
@@ -133,7 +145,7 @@ pub(crate) fn player_geometry(
     [layout.header_width, layout.artist.y, layout.title_px, layout.artist_px].map(f32::to_bits).hash(&mut key);
     cache.raster_density.map(f32::to_bits).hash(&mut key);
     // All four heading intro tracks have reached their endpoints at 2 seconds.
-    scene.time.clamp(0., 2.).to_bits().hash(&mut key);
+    intro.clamp(0., 2.).to_bits().hash(&mut key);
     let key = key.finish();
     if cache.heading_key != Some(key) {
         held.clear();
@@ -143,17 +155,32 @@ pub(crate) fn player_geometry(
         if scene.backdrop {
             frame.fill_rectangle(Point::ORIGIN, size, color(scene.theme.background, 1.));
         }
-        heading(frame, scene, cache, &layout, place);
+        heading(frame, scene, cache, &layout, place, intro);
     });
     let mut live = Frame::new(renderer, size);
-    foreground(scene, cache, &mut live, &layout, place);
-    vec![header, live.into_geometry()]
+    foreground(scene, cache, &mut live, &layout, place, intro);
+    // 自定义背景要压在最底下、还要随视频换帧，所以不塞进 header 缓存，单独一层几何。
+    let mut layers = Vec::with_capacity(3);
+    if let Some(picture) = scene.backdrop_image.as_ref() {
+        let mut backdrop = Frame::new(renderer, size);
+        crate::draw_cover(&mut backdrop, picture, size);
+        layers.push(backdrop.into_geometry());
+    }
+    layers.push(header);
+    layers.push(live.into_geometry());
+    layers
 }
 
-fn foreground(scene: &Scene<'_>, cache: &mut Cache, frame: &mut Frame, layout: &Layout, place: Place) {
+fn foreground(
+    scene: &Scene<'_>,
+    cache: &mut Cache,
+    frame: &mut Frame,
+    layout: &Layout,
+    place: Place,
+    time: f64,
+) {
     let manifest = tuning::manifest();
     let values = &scene.tuning;
-    let time = scene.time;
     if scene.monet.native_ticker {
         cache.ticker_bounds = Some([
             layout.rail.x + layout.glow,
@@ -174,18 +201,24 @@ fn foreground(scene: &Scene<'_>, cache: &mut Cache, frame: &mut Frame, layout: &
     }
     let square = values.choice(manifest, "portraitStyle") == "square";
     let hanger = values.flag(manifest, "showPortraitDragHanger");
-    portrait(frame, scene, cache, layout, place, square, hanger);
+    portrait(frame, scene, cache, layout, place, square, hanger, time);
     if values.flag(manifest, "showAudioVisualization") {
         let progress = intro(time, 0.8, 1.2);
         let rect = Rectangle { y: layout.audio.y + 15.0 * (1.0 - progress), ..layout.audio };
-        draw_audio(frame, rect, scene, values.choice(manifest, "audioStyle") == "line", progress);
+        draw_audio(frame, rect, scene, values.choice(manifest, "audioStyle") == "line", progress, cache.gpu.as_ref());
     }
 }
 
 /// Artist (italic), the fading rule, the title and the album (`VisualizerMonet.tsx` 236-302).
-fn heading(frame: &mut Frame, scene: &Scene<'_>, cache: &mut Cache, layout: &Layout, place: Place) {
+fn heading(
+    frame: &mut Frame,
+    scene: &Scene<'_>,
+    cache: &mut Cache,
+    layout: &Layout,
+    place: Place,
+    time: f64,
+) {
     let theme = scene.theme;
-    let time = scene.time;
     let density = (place.scale * cache.raster_density.unwrap_or(2.0)).max(1.0);
     let title = if scene.title.trim().is_empty() { "Monet" } else { scene.title.trim() };
     let line_height = layout.title_px * 1.06;
@@ -280,8 +313,10 @@ fn heading(frame: &mut Frame, scene: &Scene<'_>, cache: &mut Cache, layout: &Lay
         return;
     }
     let dx = -40.0 * (1.0 - title_p);
-    let shadow = ink::blur_offsets(18.0, (0.0, 14.0));
-    let shade = color(theme.background, ink::split_alpha(0.28 * title_p, shadow.len()));
+    // 纸色阴影只在纸上等于隐形；压了照片背景就会变成一团下坠 14px 的模糊鬼影，
+    // 所以有自定义背景时干脆不画。
+    let shadow = if scene.backdrop_image.is_some() { Vec::new() } else { ink::blur_offsets(18.0, (0.0, 14.0)) };
+    let shade = color(theme.background, if shadow.is_empty() { 0.0 } else { ink::split_alpha(0.28 * title_p, shadow.len()) });
     for (index, row) in cache.title.as_ref().into_iter().flat_map(|(_, rows)| rows).enumerate() {
         let pen = ink::Line {
             content: &row.text,
@@ -296,10 +331,12 @@ fn heading(frame: &mut Frame, scene: &Scene<'_>, cache: &mut Cache, layout: &Lay
             width: frame.width() / place.scale.max(1.0e-3) + 200.0,
             height: line_height + 120.0,
         };
-        if let Some(raster) = &row.shadow {
-            raster_copies(frame, place, raster, pen.at, band, shade.a, &shadow);
-        } else {
-            ink::masked_copies(frame, place, pen, shade, band, &ink::opaque, &shadow);
+        if !shadow.is_empty() {
+            if let Some(raster) = &row.shadow {
+                raster_copies(frame, place, raster, pen.at, band, shade.a, &shadow);
+            } else {
+                ink::masked_copies(frame, place, pen, shade, band, &ink::opaque, &shadow);
+            }
         }
         if let Some(raster) = &row.ink {
             raster_copies(frame, place, raster, pen.at, band, title_p, &[(0.0, 0.0)]);
@@ -461,10 +498,11 @@ fn portrait(
     place: Place,
     square: bool,
     hanger: bool,
+    intro_time: f64,
 ) {
     let (Some(column), Some(rect), Some(wrapper)) = (layout.column, layout.portrait, layout.wrapper) else { return };
     let time = scene.time;
-    let progress = intro(time, 0.25, 1.6);
+    let progress = intro(intro_time, 0.25, 1.6);
     if progress <= 0.0 {
         return;
     }
@@ -852,11 +890,18 @@ fn playback_spectrum<'a>(scene: &Scene<'a>) -> (f64, [f64; 5], &'a [u8]) {
     (f64::from(audio.power), bands, raw)
 }
 
-fn draw_audio(frame: &mut Frame, rect: Rectangle, scene: &Scene<'_>, line: bool, progress: f32) {
+fn draw_audio(
+    frame: &mut Frame,
+    rect: Rectangle,
+    scene: &Scene<'_>,
+    line: bool,
+    progress: f32,
+    gpu: Option<&std::cell::RefCell<super::rail_gpu::Rows>>,
+) {
     if scene.preview {
         draw_static_audio(frame, rect, scene, line, progress);
     } else {
-        draw_live_audio(frame, rect, scene, line, progress);
+        draw_live_audio(frame, rect, scene, line, progress, gpu);
     }
 }
 
@@ -874,18 +919,31 @@ fn draw_static_audio(frame: &mut Frame, rect: Rectangle, scene: &Scene<'_>, line
         return;
     }
     let gap = rect.width / 72.0;
+    let dark = super::spectrum::dark_background(scene.theme.background);
     let ink = color(scene.theme.primary, 0.9 * progress);
     for index in 0..72 {
         let envelope = (index as f32 / 71.0 * std::f32::consts::PI).sin();
         let val = 0.12 + ((index as f32 * 0.35).sin() * 0.5 + 0.5) * 0.42;
         let bar = height * (0.02 + val * 0.8 * envelope);
         let x = rect.x + index as f32 * gap + gap * 0.14;
-        frame.fill_rectangle(Point::new(x, y0 + height - bar), Size::new((gap * 0.34).max(1.35), bar), ink);
+        let tint = if scene.monet.rainbow_bars {
+            color(super::spectrum::rainbow_bar(index, 72, dark), 0.9 * progress)
+        } else {
+            ink
+        };
+        frame.fill_rectangle(Point::new(x, y0 + height - bar), Size::new((gap * 0.34).max(1.35), bar), tint);
     }
 }
 
 /// The playing spectrum. `t` is the playback position in milliseconds, so a pause holds the frame.
-fn draw_live_audio(frame: &mut Frame, rect: Rectangle, scene: &Scene<'_>, line: bool, progress: f32) {
+fn draw_live_audio(
+    frame: &mut Frame,
+    rect: Rectangle,
+    scene: &Scene<'_>,
+    line: bool,
+    progress: f32,
+    gpu: Option<&std::cell::RefCell<super::rail_gpu::Rows>>,
+) {
     let (power, bands, raw) = playback_spectrum(scene);
     let millis = scene.time * 1000.0;
     let level = super::spectrum::energy(power);
@@ -913,10 +971,9 @@ fn draw_live_audio(frame: &mut Frame, rect: Rectangle, scene: &Scene<'_>, line: 
         frame.stroke(&curve(&points), stroke_gradient(across, 2.0));
         return;
     }
-    // Draw the bars on the same canvas layer as the curve. Sending them through the custom GPU
-    // primitive added a second shader pass per frame, which made the retained title and the
-    // native lyric ticker flicker on Android.
+    let mut gpu = gpu.map(|rows| rows.borrow_mut());
     let gap = rect.width / 72.0;
+    let dark = super::spectrum::dark_background(scene.theme.background);
     for index in 0..72 {
         let band = band_at(bands, raw, index as f64 / 71.0);
         let bar = super::spectrum::active_bar_height(
@@ -928,7 +985,15 @@ fn draw_live_audio(frame: &mut Frame, rect: Rectangle, scene: &Scene<'_>, line: 
         ) as f32;
         let x = rect.x + index as f32 * gap + gap * 0.14;
         let bar = Rectangle { x, y: y0 + rect.height - bar, width: (gap * 0.34).max(1.35), height: bar };
-        frame.fill_rectangle(bar.position(), bar.size(), Fill::from(across));
+        // 彩虹柱：一根一色，铺满一整圈色相；不彩虹时还是原来的主题色。
+        let rainbow = scene.monet.rainbow_bars.then(|| color(super::spectrum::rainbow_bar(index, 72, dark), progress));
+        if let Some(rows) = &mut gpu {
+            rows.spectrum_bar(bar, rect, rainbow.unwrap_or_else(|| color(scene.theme.primary, progress)));
+        } else if let Some(tint) = rainbow {
+            frame.fill_rectangle(bar.position(), bar.size(), tint);
+        } else {
+            frame.fill_rectangle(bar.position(), bar.size(), Fill::from(across));
+        }
     }
 }
 

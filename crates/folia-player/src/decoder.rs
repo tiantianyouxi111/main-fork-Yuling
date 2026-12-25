@@ -17,6 +17,8 @@ const FULL_WAIT: Duration = Duration::from_millis(10);
 const FLUSH_TIMEOUT: Duration = Duration::from_millis(300);
 // Underruns are summed over this long so a struggling machine logs one line per window, not one per callback.
 const UNDERRUN_REPORT: Duration = Duration::from_secs(1);
+// 一次交给音频回调的一批样本数（2 声道约 21ms），用来把解码唤醒次数压下来。
+const DECODE_BATCH: usize = 4096;
 
 pub enum Command {
     Load(Load),
@@ -41,6 +43,7 @@ pub struct Decoder {
     pending: Vec<f32>,
     pending_from: usize,
     rate: u32,
+    channels: usize,
     last_report: Instant,
     cancelled: Arc<std::sync::atomic::AtomicBool>,
     preparing: Arc<std::sync::atomic::AtomicBool>,
@@ -65,6 +68,7 @@ impl Decoder {
             pending: Vec::new(),
             pending_from: 0,
             rate,
+            channels: channels.max(1),
             last_report: Instant::now(),
             cancelled: Default::default(),
             preparing: Default::default(),
@@ -74,6 +78,7 @@ impl Decoder {
 
     /// Runs until the control side drops its sender.
     pub fn run(mut self) {
+        raise_thread_priority();
         loop {
             let idle = self.pending_from >= self.pending.len()
                 && (self.source.is_none() || self.shared.decoder_done.load(Ordering::Acquire));
@@ -177,12 +182,17 @@ impl Decoder {
         if self.pending_from >= self.pending.len() {
             self.pending.clear();
             self.pending_from = 0;
-            if !self.decode_next() {
-                return true;
+            // 一次解一批：vorbis 的短块包只有 128 帧，一包解一次等于每 2.7ms 唤醒一遍
+            // 解码线程，老机型上调度跟不上就周期性断流（听感是一卡一卡）。
+            while self.pending.len() < DECODE_BATCH {
+                if !self.decode_next() {
+                    return true;
+                }
             }
         }
         let rest = &self.pending[self.pending_from..];
-        let count = rest.len().min(self.producer.slots());
+        // 必须整帧写入：环形缓冲里若落进半个帧，之后左右声道会永久错位，听起来就是爆音。
+        let count = rest.len().min(self.producer.slots()) / self.channels * self.channels;
         if count == 0 {
             return false;
         }
@@ -206,6 +216,9 @@ impl Decoder {
         let Some(source) = &mut self.source else { return false };
         let packet = source.next_packet();
         if self.cancelled.load(Ordering::Acquire) || self.epoch != self.shared.command_epoch.load(Ordering::Acquire) {
+            // 批里中途换了曲/seek：这一批已经属于旧位置，留着会被当成新曲开头写出去。
+            self.pending.clear();
+            self.pending_from = 0;
             return false;
         }
         let result = match packet {
@@ -258,10 +271,42 @@ impl Decoder {
         self.preparing.store(false, Ordering::Release);
         tracing::error!(error = err as &dyn std::error::Error, "playback failed");
         self.source = None;
+        // 文件尾部的坏包（尾部 tag、截断块、头部声明的总帧数比实际多）会让解码器在最后几秒
+        // 报错。那不该算「这首放不了」：位置已经贴到结尾，直接按播完处理，让上层正常推下一首。
+        // 否则只会从同一位置重试一次、再失败、然后整首停死——现象就是卡在最后几秒不动。
+        let position = self.shared.position(self.rate);
+        let duration = self.shared.duration.load();
+        if duration > 0.0 && position + 5.0 >= duration {
+            tracing::warn!(position, duration, "decode failed at the tail; counting the track as finished");
+            self.shared.decoder_done.store(true, Ordering::Release);
+            self.shared.set_state(PlayerState::Ended);
+            return;
+        }
         self.shared.set_state(PlayerState::Failed);
     }
 
     fn current(&self) -> bool {
         !self.cancelled.load(Ordering::Acquire) && self.epoch == self.shared.command_epoch.load(Ordering::Acquire)
+    }
+}
+
+/// 解码线程按音频优先级调度：老机型（尤其省电/后台）默认 nice 下常追不上实时，一追不上就
+/// 掉 frames，听感是卡顿接爆音。失败就退出，不影响播放。
+fn raise_thread_priority() {
+    #[cfg(target_os = "android")]
+    {
+        unsafe extern "C" {
+            fn setpriority(which: i32, who: u32, prio: i32) -> i32;
+        }
+        const PRIO_PROCESS: i32 = 0;
+        // SAFETY: who = 0 指当前线程；普通应用只能拿到有限范围，越界会失败并保持原优先级。
+        // 普通应用常常只能拿到有限范围，逐级退让，拿到哪级算哪级。
+        unsafe {
+            for priority in [-16, -12, -10, -8] {
+                if setpriority(PRIO_PROCESS, 0, priority) == 0 {
+                    break;
+                }
+            }
+        }
     }
 }

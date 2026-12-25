@@ -77,7 +77,6 @@ pub fn quick_controls(style: Style, values: &Values) -> Vec<QuickControl> {
         ],
         Style::Monet => vec![
             toggle("showDescription", "options.monetShowDescription", "align-left"),
-            toggle("showPortraitDragHanger", "options.monetPortraitDragHanger", "move"),
             toggle("showAudioVisualization", "options.monetShowAudioVisualization", "audio"),
         ],
         Style::Nebbia => vec![

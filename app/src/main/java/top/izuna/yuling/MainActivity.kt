@@ -327,6 +327,12 @@ private fun FoliaScreen(bridge: FoliaBridge, resumeEpoch: Int) {
     val playerFootprint = if (fullscreenMusicBarEnabled) 88.dp else MusicBarDockBottom + CORNER_BUTTON_DIAMETER.dp
     val clearance = remember { PlayerClearance() }
     val screenCorner=playerDisplayRadius()
+    // 邮票样式不要全局播放卡（右侧那张带折叠箭头/齿轮/封面/控件/进度条的大卡），整块框架都不挂。
+    // ensureLoaded 必须在这里调：启动时 style 默认是 "monet"，不主动加载就永远是 false，
+    // 之前 0.5.131 就是因为读到默认值把首页播放条一起删了。
+    val stampMode = LyricsStyleStore.ensureLoaded(context) == "stamp"
+    val wideNow = androidx.compose.ui.platform.LocalConfiguration.current
+        .let { it.screenWidthDp > it.screenHeightDp }
     val playerInFront by remember(playerProgress,playerExpanded) {
         androidx.compose.runtime.derivedStateOf { playerExpanded || playerProgress.floatValue>0f }
     }
@@ -340,7 +346,9 @@ private fun FoliaScreen(bridge: FoliaBridge, resumeEpoch: Int) {
         LocalPlayerClearance provides clearance) {
     LyricsViewportHost(bridge) {
     AppCornerWindows(bridge,modifier=dockTouch,playerInFront=fullscreenMusicBarEnabled && route=="home" && playerInFront,player={
-        if (route == "home") {
+        // 只在「邮票样式的歌词展开态」里不挂播放卡；列表页底部播放条保持原样。
+        // 只在「横屏 + 邮票样式 + 歌词展开态」里不挂那张播放卡；首页列表/竖屏一律保持原样。
+        if (route == "home" && !(stampMode && playerExpanded && wideNow)) {
             if (fullscreenMusicBarEnabled) MusicBar(bridge,shell.playback,playerFrost,playerExpanded,{playerExpanded=it},
                 toggle,action,playerProgress,screenCorner)
             else MusicBarBubble(bridge,shell.playback,playerFrost,playerExpanded,{playerExpanded=it},toggle,action,

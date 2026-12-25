@@ -50,6 +50,7 @@ impl Job {
             inactive_scale: 1.,
             width: self.width,
             height: 0.,
+            backdrop: false,
         };
         let measured = self.measured.unwrap_or_else(|| Arc::new(measure(&self.line, &ctx)));
         let masks = measured.masks(&self.line, self.typography, self.lyric_px, self.density, self.active, &self.cached);
@@ -171,7 +172,9 @@ impl Preparation {
         if let Some(&(i, key)) = self.plan.front() {
             let job = Job {
                 line: ctx.lines[i].clone(),
-                active: direction.is_none(),
+                // 只有锚点那一行会以 Active 形态上屏（Active 会画 14 行 + 翻译行），
+                // 未来行一律按 Waiting 预栅格，否则预排的 mask 到用时全对不上、还得重做。
+                active: direction.is_none() && i == anchor,
                 measured: layouts.iter().find(|r| r.0 == key).map(|r| r.1.clone()),
                 cached: rows.cached_keys(),
                 key,

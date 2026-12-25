@@ -117,8 +117,8 @@ fn encrypt_rsa(data: &[u8], pem: &str) -> Result<Vec<u8>, SourceError> {
     if key.size() != 128 {
         return Err(SourceError::Crypto);
     }
-    let modulus = num_bigint::BigUint::from_bytes_be(&key.n().to_bytes_be());
-    let exponent = num_bigint::BigUint::from_bytes_be(&key.e().to_bytes_be());
+    let modulus = num_bigint::BigUint::from_bytes_be(&key.n().to_be_bytes());
+    let exponent = num_bigint::BigUint::from_bytes_be(&key.e().to_be_bytes());
     let message = num_bigint::BigUint::from_bytes_be(data);
     if message >= modulus {
         return Err(SourceError::Crypto);
@@ -193,3 +193,4 @@ fn cipher<C: BlockEncrypt + KeyInit + aes::cipher::BlockSizeUser<BlockSize = aes
     }
     Ok(result)
 }
+

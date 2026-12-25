@@ -1,0 +1,59 @@
+name: Bug 报告
+description: 播放、歌词、卡顿、崩溃等问题的反馈
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        反馈前先确认：装的是最新版本，并且已经试过重启应用。
+        涉及歌词画面、卡顿这类问题，请尽量在「设置 → 关于 → 诊断 → 性能日志」开启后复现一次，再点「分享日志」，把结果贴上来。
+  - type: input
+    id: version
+    attributes:
+      label: 屿灵版本
+      description: 设置 → 关于 顶部显示的那行
+      placeholder: 例如 0.5.79
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: 机型与系统
+      placeholder: 例如 vivo Y35+ / Android 15 / 720×1600 / 60Hz
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: 出问题的位置
+      multiple: true
+      options:
+        - 歌词页（莫奈 / 糖果 / 烟花 / 星云）
+        - 本地曲库与扫描
+        - 在线音源（网易云 / QQ / 酷狗）
+        - 播放条与播放卡
+        - 设置与外观
+        - 空间墙与收藏
+        - 其它
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: 现象
+      description: 发生了什么，越具体越好；放一两张截图或录屏链接最有效
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 播放某首歌
+        2. 把歌词页拉到全屏
+        3. 等这一句唱完
+        4. 看到……
+  - type: textarea
+    id: expect
+    attributes:
+      label: 期望的表现

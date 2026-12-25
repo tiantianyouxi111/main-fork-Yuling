@@ -267,6 +267,14 @@ internal fun AccountContents(
             }
             if (isLocalMode) {
                 SourceCheckMark(accent)
+            } else {
+                SourceSwitchPill("切换到本地音乐", accent) {
+                    error = null
+                    provider = null
+                    bridge.cancelLogin()
+                    app.selectHomeTab("local")
+                    onDismiss()
+                }
             }
             AccountAction(SceneGlyph.Folder, "扫描本地音乐与目录管理", dark) {
                 onDismiss()
@@ -284,28 +292,32 @@ internal fun AccountContents(
             val isCurrent = !isLocalMode && !isCustomMode && session.phase == SessionPhase.SIGNED_IN && session.provider == p.id
             val isLoggingOut = logoutPending == p.id
             val rowInteraction = remember(p.id) { MutableInteractionSource() }
+            // 行本身和右侧「切换」胶囊走同一套动作：已登录就切过去，未登录就拉登录码。
+            val activate: () -> Unit = {
+                error = null
+                if (isSignedIn) {
+                    provider = null
+                    scope.launch {
+                        val switched = withContext(Dispatchers.IO) { bridge.switchProvider(p.id) }
+                        if (switched) {
+                            app.selectHomeTab("playlists")
+                            onDismiss()
+                        } else {
+                            provider = p.id
+                            attempt++
+                        }
+                    }
+                } else {
+                    provider = p.id
+                    attempt++
+                }
+            }
             Row(
                 Modifier.fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
                     .background(if (isCurrent) accent.copy(alpha = .11f) else Color.Transparent)
                     .springPress().clickable(interactionSource = rowInteraction, indication = null, enabled = !isLoggingOut, role = Role.Button) {
-                        error = null
-                        if (isSignedIn) {
-                            provider = null
-                            scope.launch {
-                                val switched = withContext(Dispatchers.IO) { bridge.switchProvider(p.id) }
-                                if (switched) {
-                                    app.selectHomeTab("playlists")
-                                    onDismiss()
-                                } else {
-                                    provider = p.id
-                                    attempt++
-                                }
-                            }
-                        } else {
-                            provider = p.id
-                            attempt++
-                        }
+                        activate()
                     }
                     .padding(horizontal = 8.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -341,6 +353,8 @@ internal fun AccountContents(
                 }
                 if (isCurrent) {
                     SourceCheckMark(accent)
+                } else {
+                    SourceSwitchPill("切换到${platformDisplayName(p.id)}", accent, enabled = !isLoggingOut) { activate() }
                 }
                 if (isSignedIn) {
                     AccountAction(SceneGlyph.Logout, "退出${platformDisplayName(p.id)}", dark, enabled = !isLoggingOut) {
@@ -509,6 +523,30 @@ private fun SourceCheckMark(accent: Color) {
         scale(size.width / 24f, size.height / 24f, Offset.Zero) {
             drawSceneGlyph(SceneGlyph.Check, accent)
         }
+    }
+}
+
+/** 曲库来源每行右侧的「切换」胶囊：不在当前来源时才出现，点一下直接切过去。 */
+@Composable
+private fun SourceSwitchPill(label: String, accent: Color, enabled: Boolean = true, action: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
+    Box(
+        Modifier.clip(RoundedCornerShape(10.dp))
+            .background(accent.copy(alpha = if (enabled) .13f else .06f))
+            .semantics { contentDescription = label; role = Role.Button }
+            .springPress().clickable(interactionSource = interaction, indication = null, enabled = enabled, role = Role.Button, onClick = action)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        WindowText(
+            "切换",
+            accent.copy(alpha = if (enabled) .95f else .38f),
+            12,
+            FontWeight.SemiBold,
+            lineHeight = 16,
+            maxLines = 1,
+            softWrap = false,
+        )
     }
 }
 

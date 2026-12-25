@@ -669,11 +669,15 @@ impl Playback {
             // session pause) and nothing is left that would ever start the next track: `advance`
             // only runs on `Ended`, so a pause at the tail waits forever.
             let live = !self.loading;
+            // 窗口从 3 秒放宽到 6 秒：实测有的曲子在「还剩 4 秒」处就停了（FLAC 尾部坏包、
+            // 头部帧数和实际不符），3 秒窗口覆盖不到，只能等下面那条 8 秒的兜底，主人看到的就是
+            // 卡住不动。
             let tail = live
                 && status.state != PlayerState::Ended
                 && status.duration > 0.0
-                && status.position + 3.0 >= status.duration
-                && (status.state == PlayerState::Playing || (status.state == PlayerState::Paused && self.want_play));
+                && status.position + 6.0 >= status.duration
+                && (status.state == PlayerState::Playing
+                    || (status.state == PlayerState::Paused && self.want_play));
             let track = self.queue.current().map_or(0, |track| track.id);
             if tail {
                 // A playing track advances ~0.25 s per poll, so only a tail that truly stopped
@@ -709,8 +713,9 @@ impl Playback {
             // Nothing moved for eight seconds while playback is still wanted: the transport is
             // frozen, not paused by anyone. Move on instead of waiting for an `Ended` that a
             // wedged decoder will never produce.
-            let wants =
-                self.want_play && !self.loading && matches!(status.state, PlayerState::Playing | PlayerState::Paused);
+            let wants = self.want_play
+                && !self.loading
+                && matches!(status.state, PlayerState::Playing | PlayerState::Paused);
             if wants {
                 let moved = (status.position - self.stuck_position).abs() > 0.05;
                 if self.stuck_track == track && !moved {
@@ -748,6 +753,16 @@ impl Playback {
                     self.restored = true;
                     self.want_play = false;
                     self.loading = false;
+                    // 第二遍还是失败：整首没起来（位置≈0）就老实停在这首，别乱跳；但如果两遍都
+                    // 死在结尾附近，说明这首就是放完了、只是尾部解不动，直接接下一首。
+                    if status.is_some_and(|s| s.duration > 0.0 && s.position + 6.0 >= s.duration) {
+                        tracing::warn!("decode failed at the tail twice; finishing the track");
+                        self.want_play = true;
+                        if self.queue.advance(true).is_some() {
+                            return self.start_current();
+                        }
+                        self.want_play = false;
+                    }
                     return Ok(());
                 }
                 self.position_on_load = self.player.as_ref().map(|p| p.status().position).unwrap_or(0.0);

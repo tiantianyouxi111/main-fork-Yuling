@@ -44,6 +44,18 @@ import kotlin.math.abs
 
 private val nebbiaStrokesInstalled = AtomicBoolean(false)
 
+/**
+ * 舞台互斥：糖果/烟花渲染器是整屏常驻的，但同屏可以同时存在好几个 MonetLyrics 实例
+ * （播放页 selected=true 起舞台，空间墙卡片 / 收藏详情 selected=false 仍按选中的样式走原生
+ * 莫奈分支画 ticker）。两边一起画，用户看到的就是「莫奈的多行歌词叠在烟花上」。
+ * 舞台一旦挂上就登记占用，其余实例整体停渲染，只留舞台这一套。
+ * 播放页的覆盖判定要求动画进度精确等于 1f，弹簧动画几乎永远停在 0.99x，
+ * 靠 LocalPlayerCoversPage 兜不住这种情况。
+ */
+private object LyricStageOccupancy {
+    var holder: Any? by mutableStateOf(null)
+}
+
 @Composable
 internal fun MonetLyrics(bridge: FoliaBridge, playback: PlaybackSnapshot, dark: Boolean,
     selected: Boolean, radio: Boolean = false, active: Boolean = true,
@@ -72,15 +84,24 @@ internal fun MonetLyrics(bridge: FoliaBridge, playback: PlaybackSnapshot, dark: 
     val isNebbia = settings.style == "nebbia"
     val isCandy = settings.style == "candy"
     val isHanabi = settings.style == "hanabi"
+    val isStamp = settings.style == "stamp"
     // 糖果派对的画布是常驻的：换歌时别把「加载中」整屏糊回去，等引擎自己报状态。
     var status by remember(if (isCandy) Unit else source) { mutableIntStateOf(0) }
     val viewport = LocalLyricsViewport.current
     // 卡片里的歌词仍是原生渲染：一页一个 WebView 就够了，小卡片不值得再起一个。
     val candyStage = (isCandy || isHanabi) && selected
+    // 舞台占用：只有 candyStage 实例去抢，卡片/背景实例只负责避让，免得抢掉真正该显示的那一套。
+    val stageToken = remember { Any() }
+    val stageBusy = !candyStage && LyricStageOccupancy.holder != null
+    DisposableEffect(candyStage) {
+        if (candyStage) LyricStageOccupancy.holder = stageToken
+        onDispose { if (LyricStageOccupancy.holder === stageToken) LyricStageOccupancy.holder = null }
+    }
     val effectiveDark = isNebbia || (dark && !candyStage)
     val ground = when {
         candyStage -> Color(0xFF0D0A18)
         isNebbia -> Color(0xFF0A0D14)
+        isStamp -> Color(0xFFBED4E2)
         dark -> Color(0xFF09090B)
         else -> Color(0xFFF9F7F3)
     }
@@ -108,7 +129,7 @@ internal fun MonetLyrics(bridge: FoliaBridge, playback: PlaybackSnapshot, dark: 
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
     }
-    val rendering = active && started && !LocalPlayerCoversPage.current
+    val rendering = active && started && !LocalPlayerCoversPage.current && !stageBusy
     val hasCustomBackground = settings.style in setOf("monet", "cadenza", "diorama") &&
         backgroundUri.isNotEmpty() &&
         (backgroundKind == "image" || backgroundKind == "video")
@@ -170,6 +191,14 @@ internal fun MonetLyrics(bridge: FoliaBridge, playback: PlaybackSnapshot, dark: 
                     },
                     onFailure = { message -> failure = message },
                 )
+            } else if (isStamp) {
+                StampLyrics(
+                    bridge = bridge,
+                    playback = playback,
+                    options = settings.stamp,
+                    onStatus = { result -> status = result; onStatus(result) },
+                    modifier = Modifier.fillMaxSize(),
+                )
             } else if (candyStage) {
                 CandyLyrics(
                     bridge = bridge,
@@ -222,12 +251,14 @@ internal fun MonetLyrics(bridge: FoliaBridge, playback: PlaybackSnapshot, dark: 
                             // 否则卡片会因为没有 ticker 而只剩背景。
                             it.update(source, playback, dark, if (isCandy || isHanabi) "monet" else settings.style,
                                 settings.value, settings.nebbia, rendering, viewport, rainbowPerChar,
-                                customBackground = showCustomBackground, frameRate = settings.performanceFps)
+                                customBackground = showCustomBackground, frameRate = settings.performanceFps,
+                                drift = settings.particleDrift)
+                            it.applyLyricColor(settings.lyricColorActive, settings.lyricColorPending)
                         })
                 }
             }
             // Nebbia handles taps across the whole glass; portrait Monet handles blank-area taps inside MonetPosterView so lyrics stay scrollable when chrome is hidden. The candy scene has nothing to scroll, so it toggles the chrome from a full-size catcher.
-            if (controlsVisible && (isNebbia || candyStage) && (tapToHideEnabled || chromeHidden)) {
+            if (controlsVisible && (isNebbia || candyStage || isStamp) && (tapToHideEnabled || chromeHidden)) {
                 Box(Modifier.fillMaxSize().pointerInput(navigation, isNebbia, candyStage, tapToHideEnabled) {
                     detectTapGestures {
                         navigation?.let { nav ->
@@ -242,6 +273,8 @@ internal fun MonetLyrics(bridge: FoliaBridge, playback: PlaybackSnapshot, dark: 
                     }
                 })
             }
+            // 莫奈不铺全屏点击层：横屏收起后那颗圆形头像是常驻的，铺一层会把它盖住点不开。
+            // 空白处唤回控制交给 ticker 的空白点击（onBackgroundTap），它只在歌词区内生效。
             // 糖果派对冷启时页面还在引导：这时候整屏大字「加载中…」看着像卡死，直接留底色。
             val candyBooting = candyStage && source != null && status == 0
             if ((source == null || status != 1) && !candyBooting) {
@@ -273,6 +306,40 @@ internal fun MonetLyrics(bridge: FoliaBridge, playback: PlaybackSnapshot, dark: 
     }
 }
 
+/**
+ * 认 `#RRGGBB`、`RRGGBB`、`#RGB`、`rgb(r,g,b)` 这几种写法，返回 ARGB；认不出返回 null。
+ * 用户在网页上复制到的颜色编号基本都在这个范围里。
+ */
+internal fun parseLyricColor(text: String): Int? {
+    val value = text.trim()
+    if (value.isEmpty()) return null
+    fun channel(raw: Int): Int? = raw.takeIf { it in 0..255 }
+    if (value.startsWith("rgb", ignoreCase = true)) {
+        val parts = value.substringAfter('(', "").substringBefore(')')
+            .split(',').map { it.trim().toIntOrNull() }
+        if (parts.size < 3) return null
+        val r = parts[0]?.let(::channel) ?: return null
+        val g = parts[1]?.let(::channel) ?: return null
+        val b = parts[2]?.let(::channel) ?: return null
+        return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+    }
+    val digits = value.removePrefix("#").removePrefix("＃")
+    if (!digits.all { it.isDigit() || it in 'a'..'f' || it in 'A'..'F' }) return null
+    return when (digits.length) {
+        3 -> {
+            val r = digits[0].digitToIntOrNull(16)?.times(17) ?: return null
+            val g = digits[1].digitToIntOrNull(16)?.times(17) ?: return null
+            val b = digits[2].digitToIntOrNull(16)?.times(17) ?: return null
+            (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+        }
+        6 -> {
+            val number = digits.toLongOrNull(16) ?: return null
+            (0xFF shl 24) or ((number and 0xFFFFFF).toInt())
+        }
+        else -> null
+    }
+}
+
 /** Surface lifecycle and input stay ordered on one worker. Compose can interrupt the
  * camera at any time without waiting for GPU creation or a pending present. */
 internal class MonetView(context: Context, private val bridge: FoliaBridge) :
@@ -287,7 +354,11 @@ internal class MonetView(context: Context, private val bridge: FoliaBridge) :
     private var workerLayoutSerial = 0
     private var railDirty = true
     private var disposed = false
-    private val thread = HandlerThread("Folia Monet").apply { start() }
+    // 这条线程专跑 Choreographer 的 vsync 回调并直接提交 wgpu 画面。默认优先级（0）在
+    // 中低端机（如 vivo Y35+）上会被后台任务挤成不均匀的帧间隔，看着就是整页在抖；
+    // 提到 DISPLAY 优先级，帧间隔才跟得上 vsync。
+    private val thread = HandlerThread("Folia Monet", android.os.Process.THREAD_PRIORITY_DISPLAY)
+        .apply { start() }
     private val worker = Handler(thread.looper)
     private val density = resources.displayMetrics.density
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
@@ -349,6 +420,28 @@ internal class MonetView(context: Context, private val bridge: FoliaBridge) :
         // 透明表面只在自定义背景开启时清透明底；平时仍由 Rust 清主题纸色。
         isOpaque = false
         surfaceTextureListener = this
+    }
+
+    private external fun transparentPaper(transparent: Boolean)
+
+    private external fun setBackdropPixels(width: Int, height: Int, pixels: ByteArray)
+
+    /** 推一帧自定义背景给画布最底层；宽高给 0 表示清掉。 */
+    fun backdropFrame(width: Int, height: Int, pixels: ByteArray) {
+        if (disposed) return
+        worker.post {
+            setBackdropPixels(width, height, pixels)
+            wake()
+        }
+    }
+
+    /** 自定义背景垫在画布下面时，把 Rust 的纸色清成全透明（歌词墨迹照旧不透明）。 */
+    fun paperTransparent(on: Boolean) {
+        if (disposed) return
+        worker.post {
+            transparentPaper(on)
+            wake()
+        }
     }
 
     fun update(owner: ArtworkOwner?, dark: Boolean, playing: Boolean, style: String, options: MonetOptions, nebbia: NebbiaOptions, active: Boolean, viewport: LyricsViewport, customBackground: Boolean = false, frameRate: Int = 60) {

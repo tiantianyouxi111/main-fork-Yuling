@@ -21,6 +21,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -130,6 +131,29 @@ internal fun HomePage(
     val signedIn = session.phase == SessionPhase.SIGNED_IN
     val items = remember(tab, shell.tracks, home.cards, home.explore, signedIn) {
         wallItems(tab, shell.tracks, home, signedIn)
+    }
+    // 主页没有卡片墙时（未连接平台、本地库为空等）也要有搜索入口：注册一个空列表的首页
+    // 搜索会话，顶部胶囊就能出来，打开后默认落在「全网搜索」。
+    val navigation = LocalCornerNavigation.current
+    val playRef = rememberUpdatedState(onPlay)
+    val emptyWall = items.isEmpty()
+    val guestSearch = remember(emptyWall, signedIn) {
+        if (emptyWall) SearchSession(
+            items = emptyList(),
+            playingKey = null,
+            scopeTitle = "当前主页",
+            onJumpToIndex = {},
+            onActivateItem = {},
+            onPlayOnline = { tracks, index -> playRef.value(tracks, index) },
+        ) else null
+    }
+    DisposableEffect(navigation, guestSearch) {
+        if (guestSearch != null) navigation?.homeSearchSession = guestSearch
+        onDispose {
+            if (guestSearch != null && navigation?.homeSearchSession === guestSearch) {
+                navigation?.homeSearchSession = null
+            }
+        }
     }
     val overlayCovered = LocalPlayerCoversPage.current
     val pageCovered by remember { derivedStateOf { playerProgress.floatValue > .001f } }

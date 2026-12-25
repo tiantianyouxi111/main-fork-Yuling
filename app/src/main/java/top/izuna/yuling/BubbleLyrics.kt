@@ -102,6 +102,10 @@ private fun bubbleLyricsTransition(entry: BubbleLyricsEntry, state: BubbleLyrics
                     moving
                 }
             } while (moving)
+            // 弹簧是收敛到「足够近」就停的，最后一步写进去的是 0.9999x 而不是精确的 1f；
+            // 而洞的判据（p == 1f 走 drawContent、covered 判 progress == 1f）都要求精确相等，
+            // 一旦差一点点，播放页就永远算「没盖住下层」：下层歌词继续画、手势也不交出去。
+            entry.progress = if (open) 1f else 0f
             if (!open) state.returned(entry)
         }
     }

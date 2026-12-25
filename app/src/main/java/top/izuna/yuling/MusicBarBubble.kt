@@ -19,6 +19,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.drawscope.clipRect
 import kotlin.math.roundToInt
@@ -34,12 +36,17 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
@@ -115,7 +122,12 @@ internal fun MusicBarBubble(
     val motion = remember { CornerMotion(bottomOrigin = true, initiallyOpen = expanded, flight = flight) }
     val frame = remember { mutableIntStateOf(0) }
     frame.intValue
-    val centerExpanded = FoliaApp.from(LocalContext.current).displaySettings.centerMusicBarEnabled
+    val displaySettings = FoliaApp.from(LocalContext.current).displaySettings
+    val centerExpanded = displaySettings.centerMusicBarEnabled
+    // 光丝：随机形态按这首歌固定，播放条浮光跟设置里的形态与配色走。
+    val silkShape = remember(displaySettings.silkShape, playback.trackId, playback.title) {
+        resolveSilkShape(displaySettings.silkShape, "${playback.trackId}|${playback.title}")
+    }
     val normalWidth = (viewport.width-viewport.left-viewport.right-20f).coerceIn(50f,420f)
     val side = flight.rightShare
     val dockWeight = 1f-motion.progress
@@ -229,6 +241,9 @@ internal fun MusicBarBubble(
     val hideForImmersive = !fused && !stagePage && navigation?.nebbiaChromeHidden == true &&
         navigation.lyricsRequested && !seekHeld && !queueOpen && !pressed
     val hideBar = hideForLyricsMenu || hideForImmersive
+    LaunchedEffect(navigation?.nebbiaChromeHidden, expanded) {
+        if (expanded && navigation?.nebbiaChromeHidden == true && !hideForLyricsMenu && !stagePage) onExpanded(false)
+    }
     val menuVisibility by animateFloatAsState(
         targetValue = if (hideBar) 0f else 1f,
         animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
@@ -276,16 +291,18 @@ internal fun MusicBarBubble(
                 .heightIn(max=maxOf(viewport.height,pose.width+96f,120f).dp),
             motion = motion, frame = frame, active = active, right = true, liveHeight = true,
             frost = frost, dark = LocalFoliaDark.current, avatar = cover,
+            silkHalo = displaySettings.silkHaloEnabled, silkShape = silkShape, silkPalette = displaySettings.silkPalette,
             label = "展开播放条", title = null, artworkPlaceholder = { RecordSleeve() },
             onPressed = { pressed = it },
             onGeometryChanged = { Snapshot.withoutReadObservation { geometry++ } },
-            onClick = { interaction++; onExpanded(true) },
+            onClick = { interaction++; navigation?.nebbiaChromeHidden = false; onExpanded(true) },
         ) {
             // Keep the outgoing body alive until the same outline has finished docking.
             val recover = if (opened) Modifier else Modifier.pointerInput(Unit) {
                 awaitEachGesture {
                     // Reverse on contact even over a transport button that is folding away.
                     awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial).consume()
+                    navigation?.nebbiaChromeHidden = false
                     onExpanded(true)
                 }
             }
@@ -296,6 +313,8 @@ internal fun MusicBarBubble(
                 queueOpen = queueOpen,
                 inLyricsPage = inLyricsPage,
                 stagePage = stagePage,
+                silkHalo = displaySettings.silkHaloEnabled,
+                silkShape = silkShape, silkPalette = displaySettings.silkPalette,
                 qualityTag = trackBadge.first,
                 sourceTag = trackBadge.second,
                 onToggleQueue = { interaction++; queueOpen = !queueOpen },
@@ -356,6 +375,7 @@ private fun BubblePlayerPanel(
     queueOpen: Boolean, inLyricsPage: Boolean, stagePage: Boolean, qualityTag: String, sourceTag: String, onToggleQueue: () -> Unit,
     onFold: () -> Unit, onPrevious: () -> Unit, onToggle: () -> Unit, onNext: () -> Unit, modifier: Modifier,
     lyricsLabel: String, previewText: String, hasIssue: Boolean,
+    silkHalo: Boolean = false, silkShape: Int = 1, silkPalette: Int = 3,
 ) {
     val colors = MaterialTheme.colorScheme
     val navigation = LocalCornerNavigation.current
@@ -371,7 +391,25 @@ private fun BubblePlayerPanel(
     }
     // Both rows keep their final text layout while the original content fling brings them out of the corner.
     Layout(modifier = modifier, content = {
-        Box(Modifier.clip(RoundedCornerShape((13f + 13f*fusion.value).dp))
+        // 封面外缘那圈琥珀金：圆头像时是圆环，这里是 13dp 圆角方块，就贴着方块描一圈细线。
+        // 不要外发光——48dp 上那圈晕就是主人说的雾。
+        // 融合成横屏卡片时这层就是卡片本体：art 尺寸从 48dp 长到整卡宽，封面必须跟着可见，
+        // 原来按 1-fusion 淡出，fusion 到 1 就只剩一张空玻璃卡（横屏莫奈没有封面）。
+        Box(Modifier.fillMaxSize().graphicsLayer { alpha = 1f }
+            .then(if (silkHalo) Modifier.drawBehind {
+                val p = silkPaletteArgb(silkPalette)
+                val r = (13f + 13f*fusion.value).dp.toPx()
+                drawRoundRect(
+                    brush = Brush.linearGradient(
+                        listOf(Color(p[1]), Color(p[3]), Color(p[4]), Color(p[2])),
+                        Offset.Zero, Offset(size.width, size.height),
+                    ),
+                    topLeft = Offset(-.9.dp.toPx(), -.9.dp.toPx()),
+                    size = Size(size.width + 1.8.dp.toPx(), size.height + 1.8.dp.toPx()),
+                    cornerRadius = CornerRadius(r + .9.dp.toPx()), style = Stroke(1.7.dp.toPx()),
+                )
+            } else Modifier)) {
+        Box(Modifier.fillMaxSize().clip(RoundedCornerShape((13f + 13f*fusion.value).dp))
             .springPress().clickable(enabled = enabled && canFold, role = Role.Button, onClickLabel = "收起播放条", onClick = onFold)) {
             // Sample only the artwork; neither button can feed its previous glass
             // back into the next blur frame during rotation.
@@ -395,6 +433,7 @@ private fun BubblePlayerPanel(
                     }
                 }
             }
+        }
         }
         Row(
             Modifier.graphicsLayer { alpha=1f-fusion.value; clip=true },
@@ -517,6 +556,12 @@ private fun BubblePlayerPanel(
                 onNext, Modifier.weight(1f).height(48.dp), direction = 1, compactWeight = 1f,
                 available = playback.hasNext, compactIconHeight = 15.5.dp)
         }
+        // 展开后封面上那圈光丝：画布贴着封面（1.6 倍），并裁在自己的画布里。
+        // 之前这块按整卡尺寸画、又不裁剪，翼和微尘会溢到歌名上，看着像一团怪东西。
+        if (silkHalo && cover != null) {
+            SilkHalo(Modifier.fillMaxSize().clipToBounds(), frame = frame, dark = LocalFoliaDark.current,
+                alpha = 1f, shape = silkShape, palette = silkPalette, seed = 7, ring = true)
+        }
     }) { children, constraints ->
         val f = fusion.value.coerceIn(0f, 1f)
         fun mix(a: Float, b: Float) = a + (b-a)*f
@@ -527,6 +572,22 @@ private fun BubblePlayerPanel(
         val art = children[0].measure(Constraints.fixed(artWidth, artHeight))
         val creditsX = mix(edge+60.dp.toPx(), edge)
         val creditsWidth = (w-creditsX-edge).roundToInt().coerceAtLeast(0)
+        // 浮光画布：竖屏跟头像同一套 2.35 倍，轨道带才铺得开；横屏长条卡右侧紧贴歌名，
+        // 只给 1.6 倍的一圈，免得又糊到字上。裁在自己的画布里，超界不会溢出去。
+        val haloShow = silkHalo && cover != null
+        // 轨道环画在画布 0.662 半径处（SilkHalo.outerRing 用 at(.662f*cos, .662f*sin)），
+        // 所以画布尺寸必须按「环要落在封面外 gap 处」反算，不能给固定倍数：
+        // haloSize * .662 / 2 = artWidth / 2 + gap  =>  haloSize = (artWidth + 2*gap) / .662
+        // 之前横屏给 1.6 倍，48dp 封面算出的环径只有 51dp，比封面还小一圈，
+        // 整圈被封面压住 —— 这就是横屏看不到轨道、一收一放像脱开的原因。
+        val haloGap = 9.dp.toPx()
+        val halo = if (haloShow) {
+            // 横竖屏用同一个式子：画布 = (封面 + 2*gap) / .662，任何 fusion 值下
+            // 环/花瓣的外缘都恰好落在封面外 gap 处。倍数（2.35→1.12）做不到这件事，
+            // 因为封面和画布的变化速率不同，中间每一帧都在错开 —— 那就是脱模。
+            val box = ((artWidth + 2f * haloGap) / .662f).roundToInt()
+            children[3].measure(Constraints.fixed(box, box))
+        } else null
         val credits = children[1].measure(Constraints.fixed(creditsWidth, mix(48.dp.toPx(),0f).roundToInt()))
         val transport = children[2].measure(Constraints.fixed((w-2*edge).roundToInt().coerceAtLeast(0), 48.dp.roundToPx()))
         val artY = mix(12.dp.toPx(), 0f)
@@ -541,6 +602,12 @@ private fun BubblePlayerPanel(
                     translationX=pose.x*density; translationY=pose.y*density
                     scaleX=pose.scale; scaleY=pose.scale; alpha=pose.alpha
                 }
+            }
+            // 浮光先落位，压在封面底下，只露出封面外缘那一圈。展开后不再淡出，
+            // 免得收起/展开中途光环凭空消失，看着像头像和轨道脱开。
+            halo?.let {
+                val ax = mix(edge,0f); val over = (it.width-artWidth)*.5f
+                it.placeWithLayer((ax-over).roundToInt(), (artY-over).roundToInt()) { frame.value; alpha = 1f }
             }
             art.at(mix(edge,0f), artY)
             credits.at(creditsX, creditsY)

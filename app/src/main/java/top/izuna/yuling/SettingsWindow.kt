@@ -311,7 +311,7 @@ private fun SettingsBody(bridge: FoliaBridge,dark: Boolean,interactive: Boolean,
                     }
                 }
                 "stats" -> StatsSettingsSection(dark = dark, interactive = interactive)
-                "advanced" -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                "advanced" -> Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     WindowGroup("自定义音源", dark) {
                         SettingsActionRow(
                             title = "管理自定义音源",
@@ -327,6 +327,19 @@ private fun SettingsBody(bridge: FoliaBridge,dark: Boolean,interactive: Boolean,
                         ) {
                             app.selectHomeTab("custom")
                             onDismiss()
+                        }
+                    }
+                    WindowGroup(null, dark) {
+                        SettingsToggle("光丝浮光","播放条头像外缘那圈浮光，形态与配色可换",app.displaySettings.silkHaloEnabled,dark,app.displaySettings::setSilkHalo)
+                        AnimatedVisibility(
+                            visible = app.displaySettings.silkHaloEnabled,
+                            enter = expandVertically(tween(130, easing = FastOutSlowInEasing)) + fadeIn(tween(110)),
+                            exit = shrinkVertically(tween(110, easing = FastOutSlowInEasing)) + fadeOut(tween(80)),
+                        ) {
+                            Column(Modifier.fillMaxWidth()) {
+                                SilkShapeRow(app.displaySettings.silkShape, dark, app.displaySettings::setSilkShapeIndex)
+                                SilkPaletteRow(app.displaySettings.silkPalette, dark, app.displaySettings::setSilkPaletteIndex)
+                            }
                         }
                     }
                 }

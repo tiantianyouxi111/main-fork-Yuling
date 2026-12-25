@@ -121,8 +121,19 @@ final class LyricGlyphRun {
     @Nullable private android.graphics.Typeface shapedTypeface;
     /** Each letter's first glyph in {@link #shapedWord} (and the glyph count after the last); null: whole. */
     @Nullable private int[] letterGlyphStarts;
-    private int[] glyphIdScratch = new int[0];
+    /** Shape 结果复用的数组，避免每次重算都新建。 */
+    @Nullable private int[] letterGlyphStartsBuffer;
     private float[] glyphPositionScratch = new float[0];
+    /**
+     * 形状结果的静态部分缓存：字形 id、字形基线偏移、每个字形所属字体槽。
+     * 逐字抬升时整词每帧都走 drawLetterGlyphs，以前每帧每个字都要 getGlyphId/getGlyphX/getGlyphY/getFont
+     * 四次 JNI；低端机一行两百字就是每帧上千次 JNI。这些值只在字号/字体变化时变，成型时一次填好。
+     */
+    private int[] shapedGlyphIds = new int[0];
+    private float[] shapedGlyphXs = new float[0];
+    private float[] shapedGlyphYs = new float[0];
+    private int[] shapedGlyphFontSlot = new int[0];
+    @Nullable private android.graphics.fonts.Font[] shapedFontSlots;
 
     // What a glyph view held as view properties and frame.
     private int visibility = GONE;
@@ -465,7 +476,16 @@ final class LyricGlyphRun {
             min = Math.min(min, valuesPx[i]);
             max = Math.max(max, valuesPx[i]);
         }
-        if (!(max - min > 0.05f)) return;
+        if (!(max - min > 0.05f)) {
+            // 所有字母同高（抬升已经走完，或者本来就没在抬）。以前这里直接 return，
+            // letterLiftActive 保持 true、letterLiftPx 保留上一帧的非零值，于是这个字唱完之后
+            // 就永远停在半空里掉不回基线，和整行错开——看起来就是字在抖、在跳。
+            if (letterLiftActive) {
+                letterLiftActive = false;
+                owner.invalidate();
+            }
+            return;
+        }
         if (letterLiftPx.length < count) letterLiftPx = new float[count];
         boolean changed = !letterLiftActive;
         for (int i = 0; i < count; i++) {
@@ -475,6 +495,14 @@ final class LyricGlyphRun {
         }
         letterLiftActive = true;
         if (changed) owner.invalidate();
+    }
+
+    /** 逐字抬升立刻结束，回到整行同一个高度。 */
+    void clearLetterPresentationTranslationY() {
+        if (letterLiftActive) {
+            letterLiftActive = false;
+            owner.invalidate();
+        }
     }
 
     void setLongNoteGlow(float strength, float innerRadiusPx, float outerRadiusPx) {
@@ -740,7 +768,12 @@ final class LyricGlyphRun {
         if (starts == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return false;
         float size = paint.getTextSize();
         android.graphics.Typeface typeface = paint.getTypeface();
-        if (shapedWord != null && shapedSizePx == size && shapedTypeface == typeface) {
+        // 换行过渡里 presentationTextScale 每帧都在微动，字号逐帧不同。以前按精确字号判定，
+        // 等于每帧把整词连同每个字母重新 shape 一遍（每次十几回 TextRunShaper），两百个字叠起来
+        // 就是每帧上千次 shaping，低端机直接掉到个位数帧率。1% 以内的字号差复用上一次的形状。
+        float sizeTolerance = Math.max(0.5f, size * 0.01f);
+        if (shapedWord != null && Math.abs(shapedSizePx - size) <= sizeTolerance
+                && shapedTypeface == typeface) {
             return letterGlyphStarts != null;
         }
         shapedSizePx = size;
@@ -750,7 +783,10 @@ final class LyricGlyphRun {
                 text, 0, length, 0, length, 0f, 0f, false, paint);
         shapedWord = word;
         int count = starts.length - 1;
-        int[] glyphStarts = new int[count + 1];
+        if (letterGlyphStartsBuffer == null || letterGlyphStartsBuffer.length != count + 1) {
+            letterGlyphStartsBuffer = new int[count + 1];
+        }
+        int[] glyphStarts = letterGlyphStartsBuffer;
         int glyphs = 0;
         for (int i = 0; i < count; i++) {
             glyphStarts[i] = glyphs;
@@ -759,7 +795,51 @@ final class LyricGlyphRun {
         }
         glyphStarts[count] = glyphs;
         letterGlyphStarts = glyphs == word.glyphCount() ? glyphStarts : null;
+        cacheShapedGlyphGeometry(word);
         return letterGlyphStarts != null;
+    }
+
+    /** 把成型结果的静态几何一次拷进缓存，绘制时不再逐字走 JNI。 */
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.S)
+    private void cacheShapedGlyphGeometry(@NonNull android.graphics.text.PositionedGlyphs word) {
+        int total = word.glyphCount();
+        if (shapedGlyphIds.length < total) {
+            shapedGlyphIds = new int[total];
+            shapedGlyphXs = new float[total];
+            shapedGlyphYs = new float[total];
+            shapedGlyphFontSlot = new int[total];
+        }
+        android.graphics.fonts.Font[] slots = shapedFontSlots;
+        if (slots == null) {
+            slots = new android.graphics.fonts.Font[4];
+            shapedFontSlots = slots;
+        }
+        int slotCount = 0;
+        for (int i = 0; i < total; i++) {
+            shapedGlyphIds[i] = word.getGlyphId(i);
+            shapedGlyphXs[i] = word.getGlyphX(i);
+            shapedGlyphYs[i] = word.getGlyphY(i);
+            android.graphics.fonts.Font font = word.getFont(i);
+            int slot = -1;
+            for (int k = 0; k < slotCount; k++) {
+                if (slots[k] == font) {
+                    slot = k;
+                    break;
+                }
+            }
+            if (slot < 0) {
+                if (slotCount == slots.length) {
+                    slots = java.util.Arrays.copyOf(slots, slotCount * 2);
+                    shapedFontSlots = slots;
+                }
+                slot = slotCount;
+                slots[slotCount++] = font;
+            }
+            shapedGlyphFontSlot[i] = slot;
+        }
+        if (glyphPositionScratch.length < total * 2) {
+            glyphPositionScratch = new float[total * 2];
+        }
     }
 
     /** The run's text: whole, or (rising letter by letter) each letter's glyphs at its own height. */
@@ -787,8 +867,14 @@ final class LyricGlyphRun {
         android.graphics.text.PositionedGlyphs word = (android.graphics.text.PositionedGlyphs) shapedWord;
         if (word == null) return;
         int total = word.glyphCount();
-        if (glyphIdScratch.length < total) {
-            glyphIdScratch = new int[total];
+        android.graphics.fonts.Font[] slots = shapedFontSlots;
+        // 缓存与当前 word 不同步时（理论上不会）退回逐字读，保证画得对。
+        if (shapedGlyphIds.length < total || shapedGlyphFontSlot.length < total || slots == null) {
+            cacheShapedGlyphGeometry(word);
+            slots = shapedFontSlots;
+            if (slots == null) return;
+        }
+        if (glyphPositionScratch.length < total * 2) {
             glyphPositionScratch = new float[total * 2];
         }
         boolean fakeBold = paint.isFakeBoldText();
@@ -801,16 +887,18 @@ final class LyricGlyphRun {
                 int end = glyphStarts[letter + 1];
                 // One call per run of glyphs in the same font (a fallback font starts a new one).
                 while (first < end) {
-                    android.graphics.fonts.Font font = word.getFont(first);
+                    int fontSlot = shapedGlyphFontSlot[first];
+                    android.graphics.fonts.Font font = slots[fontSlot];
                     int stop = first;
-                    while (stop < end && word.getFont(stop) == font) {
-                        glyphIdScratch[stop - first] = word.getGlyphId(stop);
-                        glyphPositionScratch[(stop - first) * 2] = textX + word.getGlyphX(stop);
-                        glyphPositionScratch[(stop - first) * 2 + 1] = base + lift + word.getGlyphY(stop);
+                    while (stop < end && shapedGlyphFontSlot[stop] == fontSlot) {
+                        int local = stop - first;
+                        glyphPositionScratch[local * 2] = textX + shapedGlyphXs[stop];
+                        glyphPositionScratch[local * 2 + 1] = base + lift + shapedGlyphYs[stop];
                         stop++;
                     }
                     applySyntheticStyle(paint, word, first, font, fakeBold, skew);
-                    canvas.drawGlyphs(glyphIdScratch, 0, glyphPositionScratch, 0, stop - first, font, paint);
+                    // 字形 id 直接从缓存按偏移取，不再每帧搬进 scratch。
+                    canvas.drawGlyphs(shapedGlyphIds, first, glyphPositionScratch, 0, stop - first, font, paint);
                     first = stop;
                 }
             }
@@ -975,6 +1063,8 @@ final class LyricGlyphRun {
         float scanFrontX = textX + (revealScanFrontPx * presentationTextScale);
         float scanFeatherPx = revealScanFeatherPx * presentationTextScale;
         LinearGradient shader = revealShader;
+        int scanFromColor = revealScanColor;
+        int scanToColor = textColor;
         if (revealScanWide && textColorWide && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             if (shader == null || !revealShaderWide || revealShaderFrom != revealScanColorLong
                     || revealShaderTo != textColorLong || revealShaderFeatherPx != scanFeatherPx) {
@@ -986,13 +1076,13 @@ final class LyricGlyphRun {
                 revealShaderFeatherPx = scanFeatherPx;
                 revealShaderFrontX = Float.NaN;
             }
-        } else if (shader == null || revealShaderWide || revealShaderFrom != revealScanColor
-                || revealShaderTo != textColor || revealShaderFeatherPx != scanFeatherPx) {
+        } else if (shader == null || revealShaderWide || revealShaderFrom != scanFromColor
+                || revealShaderTo != scanToColor || revealShaderFeatherPx != scanFeatherPx) {
             shader = new LinearGradient(-scanFeatherPx, 0f, 0f, 0f,
-                    revealScanColor, textColor, Shader.TileMode.CLAMP);
+                    scanFromColor, scanToColor, Shader.TileMode.CLAMP);
             revealShaderWide = false;
-            revealShaderFrom = revealScanColor;
-            revealShaderTo = textColor;
+            revealShaderFrom = scanFromColor;
+            revealShaderTo = scanToColor;
             revealShaderFeatherPx = scanFeatherPx;
             revealShaderFrontX = Float.NaN;
         }
@@ -1006,11 +1096,22 @@ final class LyricGlyphRun {
         return shader;
     }
 
+    /** 上一次真正写进 paint 的绘制状态；参数没变就不再重复写。 */
+    private float appliedDrawSize = -1f;
+    private float appliedDrawStroke = -1f;
+
     private void applyDrawPaintPresentationState() {
         float safeSize = Math.max(1f, textSizePx <= 0f ? 1f : textSizePx);
         float drawScale = Math.max(1f, presentationTextScale);
         float drawSize = safeSize * drawScale;
         float stroke = Math.max(0f, weightStrengthPx * drawScale);
+        // 每个字每帧都会走到这里，而 setTextSize 一变就要重设底层字体。整屏两百个字就是每帧
+        // 几百次无用的 paint 写入，低端机的帧预算全被吃掉。值没变直接返回。
+        if (drawSize == this.appliedDrawSize && stroke == this.appliedDrawStroke) {
+            return;
+        }
+        this.appliedDrawSize = drawSize;
+        this.appliedDrawStroke = stroke;
         configure(paints.text, drawSize, stroke);
         configure(paints.blur, drawSize, stroke);
         configure(paints.glow, drawSize, stroke);

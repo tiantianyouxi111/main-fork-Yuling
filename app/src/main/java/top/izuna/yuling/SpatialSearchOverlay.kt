@@ -108,7 +108,8 @@ internal fun SpatialSearchBubble(
     val colors = MaterialTheme.colorScheme
     val keyboard = LocalSoftwareKeyboardController.current
     var query by remember { mutableStateOf("") }
-    var scope by remember { mutableStateOf(SearchScope.CURRENT) }
+    // 空主页（未连接平台）没有可定位的列表，直接落在全网搜索，别让用户先点一下切范围。
+    var scope by remember { mutableStateOf(if (items.isEmpty()) SearchScope.ONLINE else SearchScope.CURRENT) }
     var onlineSnapshot by remember { mutableStateOf(SearchSnapshot(false, "", "", emptyList(), false, 0)) }
     val context = LocalContext.current
     val app = FoliaApp.from(context)
@@ -356,11 +357,13 @@ internal fun SpatialSearchBubble(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ScopeChip(
-                    label = "$scopeTitle (${items.size})",
-                    selected = scope == SearchScope.CURRENT,
-                    onClick = { scope = SearchScope.CURRENT },
-                )
+                if (items.isNotEmpty()) {
+                    ScopeChip(
+                        label = "$scopeTitle (${items.size})",
+                        selected = scope == SearchScope.CURRENT,
+                        onClick = { scope = SearchScope.CURRENT },
+                    )
+                }
                 ScopeChip(
                     label = "全网搜索",
                     selected = scope == SearchScope.ONLINE,

@@ -90,6 +90,45 @@ pub fn envelope(index: usize) -> f64 {
     (std::f64::consts::PI * index as f64 / (BARS - 1) as f64).sin()
 }
 
+/// 主题底色够不够深：彩虹色要按这个分深浅两套亮度。
+pub fn dark_background(background: folia_core::Rgb) -> bool {
+    let luma = 0.299 * f32::from(background.r) + 0.587 * f32::from(background.g) + 0.114 * f32::from(background.b);
+    luma < 110.0
+}
+
+/// 色相 hsv → rgb。
+pub fn hsv(hue: f32, sat: f32, val: f32) -> folia_core::Rgb {
+    let h = hue.rem_euclid(360.0) / 60.0;
+    let c = val * sat;
+    let x = c * (1.0 - (h % 2.0 - 1.0).abs());
+    let (r, g, b) = match h as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let m = val - c;
+    let to = |value: f32| ((value + m).clamp(0.0, 1.0) * 255.0).round() as u8;
+    folia_core::Rgb { r: to(r), g: to(g), b: to(b) }
+}
+
+/// 把颜色整体缩放到目标亮度：同一套彩虹里黄绿不会先过曝，蓝紫也不会发黑。
+pub fn tone(rgb: folia_core::Rgb, target: f32) -> folia_core::Rgb {
+    let luma = 0.299 * f32::from(rgb.r) + 0.587 * f32::from(rgb.g) + 0.114 * f32::from(rgb.b);
+    let k = if luma > 1.0 { (target / luma).clamp(0.45, 1.7) } else { 1.0 };
+    let to = |value: u8| (f32::from(value) * k).clamp(0.0, 255.0).round() as u8;
+    folia_core::Rgb { r: to(rgb.r), g: to(rgb.g), b: to(rgb.b) }
+}
+
+/// 彩虹柱：72 根柱铺满一圈色相（红→紫），亮度按深浅主题压平。
+pub fn rainbow_bar(index: usize, count: usize, dark: bool) -> folia_core::Rgb {
+    let hue = if count <= 1 { 0.0 } else { index as f32 / (count - 1) as f32 * 300.0 };
+    let (sat, val, target) = if dark { (0.70, 0.98, 200.0) } else { (0.88, 0.98, 118.0) };
+    tone(hsv(hue, sat, val), target)
+}
+
 /// The two sines added into a line point.
 pub fn wave(index: usize, millis: f64) -> f64 {
     (index as f64 * 0.24 + millis * 0.004).sin() * 0.08 + (index as f64 * 0.68 + millis * 0.0028).sin() * 0.05

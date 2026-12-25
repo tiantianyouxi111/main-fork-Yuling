@@ -103,11 +103,10 @@ internal fun Modifier.frostSource(backdrop: FrostBackdrop, enabled: Boolean = tr
                 // (as the old path did even though revisions were throttled) was wasted work.
                 backdrop.source.record { this@drawWithContent.drawContent() }
                 backdrop.recorded = true
-                drawLayer(backdrop.source)
                 backdrop.markCaptured()
-            } else {
-                drawContent()
             }
+            // 不能在这里 drawLayer(source)：源录制层与内容同帧绘制，回放上一帧会让快速滚动时画面抖动。
+            drawContent()
         } else {
             backdrop.recorded = false
             drawContent()
@@ -193,7 +192,7 @@ internal fun Modifier.frostedBackdrop(
         val overscan = maxOf(28.dp.toPx(), blurRadius * 2.5f)
         val width = size.width + overscan * 2
         val height = size.height + overscan * 2
-        val sampleScale = if (lens) .75f else .5f
+        val sampleScale = .75f
         val sample = IntSize(maxOf(1, (width * sampleScale).roundToInt()), maxOf(1, (height * sampleScale).roundToInt()))
         val sx = sample.width / width
         val sy = sample.height / height

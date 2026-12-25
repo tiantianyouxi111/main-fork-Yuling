@@ -30,6 +30,30 @@ internal class DisplaySettings(context: Context) {
         liquidGlassEnabled=enabled
         store.edit().putBoolean("liquid-glass",enabled).apply()
     }
+    /** 光丝浮光：播放条头像外缘那圈光。形态 0 随机 / 1 花 / 2 轨道 / 3 水波 / 4 蝶翼 / 5 电流。 */
+    var silkHaloEnabled by mutableStateOf(store.getBoolean("silk-halo",true))
+        private set
+    fun setSilkHalo(enabled: Boolean) {
+        if(silkHaloEnabled==enabled) return
+        silkHaloEnabled=enabled
+        store.edit().putBoolean("silk-halo",enabled).apply()
+    }
+    var silkShape by mutableIntStateOf(store.getInt("silk-shape",0).coerceIn(0,5))
+        private set
+    fun setSilkShapeIndex(shape: Int) {
+        val clamped=shape.coerceIn(0,5)
+        if(silkShape==clamped) return
+        silkShape=clamped
+        store.edit().putInt("silk-shape",clamped).apply()
+    }
+    var silkPalette by mutableIntStateOf(store.getInt("silk-palette",3).coerceIn(0,3))
+        private set
+    fun setSilkPaletteIndex(index: Int) {
+        val clamped=index.coerceIn(0,3)
+        if(silkPalette==clamped) return
+        silkPalette=clamped
+        store.edit().putInt("silk-palette",clamped).apply()
+    }
     /** 资料库首页布局：grid = 网格，wall = Rust 动态卡片墙面（原 Bravais 墙面）。 */
     var homeLayout by mutableStateOf(store.getString("home-layout","wall")?: "wall")
         private set

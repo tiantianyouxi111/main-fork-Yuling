@@ -1,0 +1,25 @@
+name: 功能建议
+description: 想要的新功能、想改的交互
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        屿灵坚持「原版有什么就做什么，不砍功能」，但也不做收费、不做账号体系。
+        提建议时说清使用场景，比单纯说「想要 X」更容易被采纳。
+  - type: textarea
+    id: scene
+    attributes:
+      label: 使用场景
+      description: 你在什么情况下会觉得缺了这个
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: 你希望它怎么工作
+  - type: textarea
+    id: ref
+    attributes:
+      label: 参考（可选）
+      description: 别的应用、截图、动效链接都行

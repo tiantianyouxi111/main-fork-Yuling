@@ -14,11 +14,13 @@ pub struct Converter {
     resampler: Option<(u32, Fft<f32>)>,
     mapped: Vec<f32>,
     resampled: Vec<f32>,
+    /// 重采样器开头那段延迟填充：44.1k 文件开头会因此多出十几毫秒空白，丢掉。
+    skip: usize,
 }
 
 impl Converter {
     pub fn new(channels: usize, rate: u32) -> Self {
-        Self { channels, rate, resampler: None, mapped: Vec::new(), resampled: Vec::new() }
+        Self { channels, rate, resampler: None, mapped: Vec::new(), resampled: Vec::new(), skip: 0 }
     }
 
     /// Drops buffered input, for a new track or after a seek.
@@ -26,6 +28,7 @@ impl Converter {
         self.mapped.clear();
         if let Some((_, resampler)) = &mut self.resampler {
             resampler.reset();
+            self.skip = resampler.output_delay();
         }
     }
 
@@ -40,9 +43,12 @@ impl Converter {
         let resampler = match &mut self.resampler {
             Some((rate, resampler)) if *rate == block.rate => resampler,
             slot => {
+                // 采样率变了的残料还在 mapped 里，按新倍率解释就是错位爆音（链式 ogg 会这样）。
+                self.mapped.clear();
                 let resampler =
                     Fft::new(block.rate as usize, self.rate as usize, CHUNK_FRAMES, self.channels, FixedSync::Input)
                         .map_err(|err| PlayerError::Resample(err.to_string()))?;
+                self.skip = resampler.output_delay();
                 &mut slot.insert((block.rate, resampler)).1
             }
         };
@@ -58,7 +64,15 @@ impl Converter {
             let mut output =
                 InterleavedSlice::new_mut(&mut self.resampled, channels, frames_out).map_err(resample_error)?;
             let (used, written) = resampler.process_into_buffer(&input, &mut output, None).map_err(resample_error)?;
-            out.extend_from_slice(&self.resampled[..written * channels]);
+            let mut start = 0;
+            let mut produced = written;
+            if self.skip > 0 {
+                let drop = self.skip.min(produced);
+                self.skip -= drop;
+                produced -= drop;
+                start = drop * channels;
+            }
+            out.extend_from_slice(&self.resampled[start..start + produced * channels]);
             consumed += used * channels;
         }
         self.mapped.drain(..consumed);

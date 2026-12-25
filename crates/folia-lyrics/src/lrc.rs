@@ -39,9 +39,10 @@ pub fn parse(content: &str, translation: &str, romanization: &str) -> Lyrics {
         .enumerate()
         .map(|(index, entry)| {
             let mut duration = entries.get(index + 1).map_or(5.0, |next| next.start - entry.start);
-            let reading = entry.text.chars().count() as f64 * 0.5;
-            if duration > reading + 2.0 && duration > 5.0 {
-                duration = reading + 2.0;
+            // 演唱时长按语速估；间隔远超它只可能是间奏，不能把整段间奏摊进这一句的逐字进度。
+            let allowance = words::singing_allowance(&entry.text);
+            if duration > allowance && duration > 4.0 {
+                duration = allowance;
             }
             let end = entry.start + duration;
             timed_line(&entry.text, entry.start, end, words::spread(&entry.text, entry.start, end))
@@ -73,7 +74,16 @@ pub fn parse_enhanced(content: &str, translation: &str, romanization: &str) -> L
         .enumerate()
         .map(|(index, draft)| {
             let next_start = drafts.get(index + 1).map(|next| next.start);
-            let mut end = draft.end.or(next_start).unwrap_or(draft.start + 5.0).max(draft.start + 0.001);
+            let mut end = match draft.end.or(next_start) {
+                Some(end) if draft.words.is_empty() => {
+                    let span = end - draft.start;
+                    let allowance = words::singing_allowance(&draft.text);
+                    if span > allowance && span > 4.0 { draft.start + allowance } else { end }
+                }
+                Some(end) => end,
+                None => draft.start + 5.0,
+            }
+            .max(draft.start + 0.001);
             let words = if draft.words.is_empty() {
                 words::spread(&draft.text, draft.start, end)
             } else {
@@ -172,4 +182,50 @@ fn metadata(line: &str) -> Option<(String, &str)> {
 
 fn is_metadata(line: &str) -> bool {
     metadata(line).is_some()
+}
+
+#[cfg(test)]
+mod timing_tests {
+    use super::*;
+
+    /// 英文句后面跟着长间奏时，这一句的演唱时长不能被拉到下一句开头，
+    /// 否则逐字进度会比实际唱慢好几秒。
+    #[test]
+    fn english_line_does_not_swallow_a_long_gap() {
+        let content = "[00:00.00]When I was young\n[00:12.00]I listened to the radio\n";
+        let lyrics = parse(content, "", "");
+        let first = &lyrics.lines[0];
+        let sung = first.end - first.start;
+        assert!(sung > 1.0, "estimated {sung}");
+        assert!(sung < 6.0, "英文短句被拉成 {sung} 秒");
+    }
+
+    /// 日文一行假名多，也不能拖满整段间奏。
+    #[test]
+    fn japanese_line_does_not_swallow_a_long_gap() {
+        let content = "[00:00.00]君の名前を呼んでいる\n[00:11.00]まだここにいるよ\n";
+        let lyrics = parse(content, "", "");
+        let first = &lyrics.lines[0];
+        let sung = first.end - first.start;
+        assert!(sung < 8.0, "日文句被拉成 {sung} 秒");
+    }
+
+    /// 行挨得密的中文歌词保持原样，不能被这次估计改短。
+    #[test]
+    fn dense_chinese_lines_keep_their_gap() {
+        let content = "[00:00.00]我们就在这条街上\n[00:04.20]来回走了一整夜\n";
+        let lyrics = parse(content, "", "");
+        let first = &lyrics.lines[0];
+        assert!((first.end - first.start - 4.2).abs() < 0.05, "中文密行被改动");
+    }
+
+    /// 有词级时间的行，最后一个词的时间保持在歌词给出的位置。
+    #[test]
+    fn word_timed_lines_keep_word_ranges() {
+        let content = "[00:01.00]<00:01.00>hello <00:02.00>world<00:03.50>\n[00:20.00]next\n";
+        let lyrics = parse_enhanced(content, "", "");
+        let line = &lyrics.lines[0];
+        assert!((line.start - 1.0).abs() < 0.01);
+        assert!((line.words.last().unwrap().end - 3.5).abs() < 0.01);
+    }
 }

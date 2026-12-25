@@ -30,7 +30,7 @@ internal fun Modifier.headerBlur(backdrop: FrostBackdrop): Modifier {
     return onGloballyPositioned {position=it.positionInRoot()}.drawWithCache {
         val feather=24.dp.toPx()
         val overscan=40.dp.toPx()
-        val radius=20.dp.toPx()
+        val radius=14.dp.toPx()
         val width=size.width+overscan*2
         val height=size.height+overscan*2
         val sample=IntSize((width*.5f).roundToInt().coerceAtLeast(1),(height*.5f).roundToInt().coerceAtLeast(1))

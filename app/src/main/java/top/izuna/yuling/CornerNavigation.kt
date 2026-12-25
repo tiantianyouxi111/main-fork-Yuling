@@ -31,6 +31,7 @@ internal class CornerNavigation {
     var homeLyricsActive by mutableStateOf(false)
     var nebbiaChromeHidden by mutableStateOf(false)
     var nebbiaInteraction by mutableIntStateOf(0)
+
     fun bumpNebbiaInteraction() { nebbiaInteraction++ }
     // Current rendered MusicBar geometry (dp), shared with its attached settings entry.
     var cardFrost by mutableStateOf<FrostBackdrop?>(null)

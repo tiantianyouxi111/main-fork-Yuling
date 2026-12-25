@@ -616,10 +616,16 @@ fun LiquidProgressBar(
     }
     Canvas(modifier) {
         val t = clock.floatValue
-        val k = min(size.width / TUBE_W, size.height / TUBE_H)
-        val tubeW = TUBE_W * k
-        val tubeH = TUBE_H * k
-        translate((size.width - tubeW) / 2f, (size.height - tubeH) / 2f) {
+        // 管身两侧还有端盖（+16）和黄铜进水嘴（-34），按整幅艺术宽度算缩放，
+        // 否则按管身宽度铺满时，左端被画布切平、右端盖会飘在管身外。
+        val artLeft = -TUBE_W / 2f - 34f
+        val artRight = TUBE_W / 2f + 16f
+        val artW = artRight - artLeft
+        val artCentre = (artLeft + artRight) / 2f
+        val k = min(size.width / artW, size.height / TUBE_H)
+        // 管体是围着原点画的，必须平移到画布中心；按（画布−管长）/2 平移会让整根管子
+        // 往上、往左偏半个身位，压到上面的标题上。
+        translate(size.width / 2f - artCentre * k, size.height / 2f) {
             scale(k, k, pivot = Offset.Zero) {
                 drawLiquidTube(
                     p = if (progress == null) 0.34f + 0.24f * sin(t * 1.35f) else clamp01(progress),
@@ -1588,7 +1594,7 @@ fun GlowSlider(
             // 常驻的青蓝背光：实色椭圆交给高斯模糊软化，比径向渐变更接近原版玻璃
             Box(
                 Modifier.matchParentSize()
-                    .blur(18.dp, BlurredEdgeTreatment.Unbounded)
+                    .blur(12.dp, BlurredEdgeTreatment.Rectangle)
                     // 只平移这一层：模糊结果被缓存，蓝光流动也不掉帧
                     .graphicsLayer { translationX = (drift - 0.5f) * size.width * 0.36f },
             ) {

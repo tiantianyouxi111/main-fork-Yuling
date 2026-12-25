@@ -12,7 +12,11 @@ use iced_widget::{
     canvas::{Event, Program},
     image::Handle,
 };
-use jni::{EnvUnowned, objects::JObject};
+use jni::{
+    EnvUnowned,
+    errors::ThrowRuntimeExAndDefault,
+    objects::{JByteArray, JObject},
+};
 use ndk::native_window::NativeWindow;
 use raw_window_handle::{DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle};
 use std::{
@@ -25,6 +29,62 @@ use std::{
 };
 
 static PREFER_GLES_LYRICS: AtomicBool = AtomicBool::new(false);
+
+/// 音频位置是按整块回调推进的（低端机 AAudio burst 常是 960–1920 帧，也就是 20–40 ms
+/// 才跳一格）。直接拿它驱动动画，120/60 Hz 屏幕上就是"几帧不动、然后整块前进一格"。
+/// 这里把它当被观测的信号：按墙钟外推成连续时间，小误差慢慢纠正，只有 seek 才重新对齐。
+struct SmoothClock {
+    /// 上一次对齐到的歌曲时间（秒）。
+    anchor: f64,
+    /// 对齐发生的时刻。
+    at: Option<Instant>,
+    /// 上一帧输出的时间，只许前进。
+    out: f64,
+}
+
+impl Default for SmoothClock {
+    fn default() -> Self {
+        Self { anchor: 0., at: None, out: 0. }
+    }
+}
+
+/// 超过这个误差就认为是 seek（或长时间欠载），直接对齐，不做外推。
+const CLOCK_SNAP_SECS: f64 = 0.20;
+/// 每帧把估计拉向真实音频位置的比例；60 Hz 下约 0.3 s 收敛，肉眼看不到回拉。
+const CLOCK_DRIFT: f64 = 0.12;
+
+impl SmoothClock {
+    fn reset(&mut self, raw: f64, now: Instant) {
+        self.anchor = raw;
+        self.at = Some(now);
+        self.out = raw;
+    }
+
+    fn step(&mut self, raw: f64, playing: bool, now: Instant) -> f64 {
+        let Some(at) = self.at else {
+            self.reset(raw, now);
+            return raw;
+        };
+        if !playing {
+            // 暂停：位置本身不动，直接交出去，别让外推把歌词拖着走。
+            self.reset(raw, now);
+            return raw;
+        }
+        let elapsed = now.saturating_duration_since(at).as_secs_f64();
+        let predicted = self.anchor + elapsed;
+        let error = raw - predicted;
+        if error.abs() > CLOCK_SNAP_SECS {
+            self.reset(raw, now);
+            return raw;
+        }
+        self.anchor += error * CLOCK_DRIFT;
+        let next = self.anchor + elapsed;
+        if next > self.out || next > raw + CLOCK_SNAP_SECS {
+            self.out = next;
+        }
+        self.out
+    }
+}
 
 pub(crate) struct Input {
     pub token: u64,
@@ -150,6 +210,8 @@ pub struct MonetOptions {
     pub use_custom: bool,
     pub portrait_path: String,
     pub portrait_offset: f32,
+    /// 彩虹柱状频谱：柱状样式下每根柱一个色相。
+    pub rainbow_bars: bool,
     pub custom_background: bool,
 }
 
@@ -220,12 +282,23 @@ struct Poster {
     nebbia_energy: nebbia::RainEnergy,
     portrait: Option<Handle>,
     custom: Option<(String, Handle)>,
+    /// 彩虹歌词。
+    rainbow: bool,
+    /// 彩虹柱状频谱。
+    rainbow_bars: bool,
     pending_offset: Option<f32>,
     mobile_insets: [f32; 4],
     retry_cover: Option<Instant>,
     presented: Option<(u64, usize, u64, u32, u32, u32, bool, &'static str)>,
     first_frame_logged: bool,
+    // Kotlin 在莫奈画布下面垫了自定义背景图/视频时把纸色清成全透明，
+    // 让 TextureView 只画歌词墨迹，底层素材透上来。
+    transparent_paper: bool,
+    /// 歌词页自定义背景（图片或视频最新一帧）；由 Kotlin 逐帧推进来，作为画布最底层的几何。
+    backdrop: Option<Handle>,
     events: Vec<(Event, Point)>,
+    /// 连续化的播放时钟：动画吃它，缓存 key 仍按真实位置判重。
+    clock: SmoothClock,
 }
 thread_local! {
     #[allow(clippy::missing_const_for_thread_local)]
@@ -335,12 +408,17 @@ impl Poster {
             nebbia_energy: nebbia::RainEnergy::default(),
             portrait: None,
             custom: None,
+            rainbow: false,
+            rainbow_bars: false,
             pending_offset: None,
             mobile_insets: [0.; 4],
             retry_cover: None,
             presented: None,
             first_frame_logged: false,
+            transparent_paper: false,
+            backdrop: None,
             events: Vec::new(),
+            clock: SmoothClock::default(),
         })
     }
 
@@ -358,8 +436,10 @@ impl Poster {
         };
         let size = viewport.logical_size();
         let track = &input.track;
-        let time = input.clock.as_ref().map_or(input.position, |clock| clock.position());
         let playing = input.clock.as_ref().is_some_and(folia_player::PlaybackClock::is_playing);
+        // 音频位置是按整块回调跳的，先变成连续时间再交给动画（seek 会立刻重新对齐）。
+        let raw = input.clock.as_ref().map_or(input.position, |clock| clock.position());
+        let time = self.clock.step(raw, playing, Instant::now());
         let physical = viewport.physical_size();
         let is_nebbia = self.style == Style::Nebbia;
         let key = (
@@ -446,6 +526,7 @@ impl Poster {
                 stage: None,
                 preview: false,
                 backdrop: false,
+                backdrop_image: None,
                 transparent: self.transparent && self.supports_alpha,
                 portrait: None,
                 tuning: std::borrow::Cow::Borrowed(&self.tuning),
@@ -517,6 +598,8 @@ impl Poster {
             shell_capsule: true,
             native_ticker: true,
             mobile_insets: self.mobile_insets,
+            rainbow: self.rainbow,
+            rainbow_bars: self.rainbow_bars,
             ..Default::default()
         };
         let spectrum = self.tuning.flag(monet::manifest(), "showAudioVisualization");
@@ -547,6 +630,7 @@ impl Poster {
             backdrop: false,
             transparent: self.transparent && self.supports_alpha,
             portrait: self.custom.as_ref().map(|(_, h)| h.clone()).or_else(|| self.portrait.clone()),
+            backdrop_image: self.backdrop.clone(),
             tuning: std::borrow::Cow::Borrowed(&self.tuning),
         });
         let bounds = Rectangle::with_size(size);
@@ -596,29 +680,13 @@ impl Poster {
         if let Some(rail) = self.state.take_monet_rail() {
             iced_wgpu::primitive::Renderer::draw_primitive(&mut self.renderer, bounds, rail);
         }
-        // Transparent surface mode lets a user-supplied photo or video show through behind the
-        // Monet chrome. The Android layer keeps the usual paper ground underneath, so surfaces
-        // without an alpha mode (or when the feature is off) still get the opaque theme paper.
-        let transparent = self.transparent && self.supports_alpha;
-        if !transparent {
-            // The shared now-playing atmosphere composites grain above the Monet canvas.
-            let atmosphere = folia_render::Program::<()>::new(folia_render::Atmosphere {
-                time: time as f32,
-                grain: 0.04,
-                vignette: 0.,
-                glow_center: [0.; 2],
-                glow_radius: [0.; 2],
-                glow_rgb: [0.; 3],
-                glow_alpha: 0.,
-            });
-            let pass = iced_widget::shader::Program::draw(&atmosphere, &(), mouse::Cursor::Unavailable, bounds);
-            iced_wgpu::primitive::Renderer::draw_primitive(&mut self.renderer, bounds, pass);
-        }
+        // 莫奈纸面要干净：不再叠 atmosphere（grain 在浅色纸上会显成一层砂和细划痕）。
         if log_first {
             tracing::info!("monet first frame presenting");
         }
+        let transparent = (self.transparent && self.supports_alpha) || self.transparent_paper;
         let clear = if transparent {
-            folia_visualizer::color(Rgb::hex(0x000000), 0.)
+            folia_visualizer::color(theme.background, 0.)
         } else {
             folia_visualizer::color(theme.background, 1.)
         };
@@ -734,6 +802,8 @@ impl FoliaBridge {
                 p.tuning.set_flag(m, key, value);
             }
             p.tuning.set_choice(m, "audioStyle", if options.line_spectrum { "line" } else { "bar" });
+            p.rainbow = options.rainbow_lyrics;
+            p.rainbow_bars = options.rainbow_bars;
             p.tuning.set_choice(m, "portraitStyle", if options.square_portrait { "square" } else { "rectangular" });
             let path = options.portrait_path;
             p.tuning.set_path(m, "portraitPath", (!path.is_empty()).then_some(path.as_str()));
@@ -846,8 +916,11 @@ pub extern "system" fn Java_top_izuna_yuling_MonetView_drawFrame(
     POSTER.with_borrow_mut(|p| {
         p.as_mut().map_or(3, |p| {
             let insets = [left, top, right, bottom];
-            if p.mobile_insets != insets {
-                p.mobile_insets = insets;
+            // 安全区/输入法动画期间 inset 是连续变化的浮点，逐字节比较几乎每帧都不等，
+            // 一不等就把 presented 清掉、整页重画。量化到 1/100 dp 再比。
+            let quantized = insets.map(|v| (v * 100.0).round() / 100.0);
+            if p.mobile_insets != quantized {
+                p.mobile_insets = quantized;
                 p.presented = None;
             }
             p.tick(width, height, density, dark != 0).unwrap_or_else(|error| {
@@ -884,6 +957,56 @@ pub extern "system" fn Java_top_izuna_yuling_MonetView_attach(
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_top_izuna_yuling_MonetView_detach(_: EnvUnowned, _: JObject) {
     POSTER.set(None);
+}
+
+/// Kotlin 推进来的一帧背景（RGBA，已是裁好比例、磨好的砂）。宽高给 0 表示清掉背景。
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_top_izuna_yuling_MonetView_setBackdropPixels<'local>(
+    mut env: EnvUnowned<'local>,
+    _: JObject<'local>,
+    width: i32,
+    height: i32,
+    pixels: JByteArray<'local>,
+) {
+    env.with_env(|env| -> Result<(), jni::errors::Error> {
+        let picture = if width > 0 && height > 0 {
+            let bytes = env.convert_byte_array(&pixels)?;
+            if bytes.is_empty() {
+                None
+            } else {
+                Some(Handle::from_rgba(width as u32, height as u32, bytes))
+            }
+        } else {
+            None
+        };
+        POSTER.with_borrow_mut(|p| {
+            if let Some(p) = p {
+                p.backdrop = picture;
+                // 新的一帧必须重画，暂停时也不能被 presented 判等跳过。
+                p.presented = None;
+            }
+        });
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>();
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_top_izuna_yuling_MonetView_transparentPaper(
+    _: EnvUnowned,
+    _: JObject,
+    transparent: u8,
+) {
+    POSTER.with_borrow_mut(|p| {
+        if let Some(p) = p {
+            let on = transparent != 0;
+            if p.transparent_paper != on {
+                p.transparent_paper = on;
+                // 纸色变了必须重画一帧，否则暂停时会被 presented 判等跳过。
+                p.presented = None;
+            }
+        }
+    });
 }
 
 #[unsafe(no_mangle)]

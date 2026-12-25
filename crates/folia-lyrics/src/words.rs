@@ -70,10 +70,51 @@ fn interlude(start: f64, end: f64) -> Line {
     Line { words, start, end, text: INTERLUDE_TEXT.to_owned(), ..Line::default() }
 }
 
-fn is_cjk(c: char) -> bool {
+pub(crate) fn is_cjk(c: char) -> bool {
     matches!(c, '\u{4e00}'..='\u{9fa5}' | '\u{3040}'..='\u{30ff}' | '\u{ac00}'..='\u{d7af}')
 }
 
-fn is_cjk_punctuation(c: char) -> bool {
+pub(crate) fn is_cjk_punctuation(c: char) -> bool {
     matches!(c, '，' | '。' | '！' | '？' | '、' | '：' | '；' | '"' | '\'' | '）')
+}
+
+/// 日文假名（平假名 + 片假名）。日文一行常在 20 字上下，语速比汉字快不少。
+pub(crate) fn is_kana(c: char) -> bool {
+    matches!(c, '\u{3040}'..='\u{30ff}')
+}
+
+/// 这一句大概唱多久（秒）的上限：超过它就是间奏，不能摊进这一句的逐字进度。
+///
+/// 以前按「字符数 × 0.5 秒」估，拉丁字母和假名一多就会估出十几秒，于是整句的演唱时长
+/// 被拉到下一句开头，逐字进度就一路慢下去（英文、日文歌最明显）。这里按语言分档：
+/// 日文整句读得快、中文一板一眼、拉丁按词算，再各自留一点拖音余量。
+pub(crate) fn singing_allowance(text: &str) -> f64 {
+    let japanese = text.chars().any(is_kana);
+    let mut script = 0.0;
+    let mut latin = 0.0;
+    for token in text.split_whitespace() {
+        for c in token.chars() {
+            if is_kana(c) || (japanese && is_cjk(c)) {
+                script += 0.24;
+            } else if is_cjk(c) {
+                script += 0.42;
+            } else if c.is_alphanumeric() || c == '\'' || c == '\u{2019}' {
+                latin += 1.0;
+            }
+        }
+        if latin > 0.0 {
+            script += 0.28 + latin * 0.045;
+            latin = 0.0;
+        }
+    }
+    if script <= 0.0 {
+        return 3.0;
+    }
+    if japanese {
+        script * 1.25 + 0.8
+    } else if text.chars().any(is_cjk) {
+        script * 1.5 + 1.0
+    } else {
+        script * 1.3 + 0.5
+    }
 }

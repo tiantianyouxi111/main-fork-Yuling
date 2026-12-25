@@ -89,7 +89,8 @@ pub fn layout(scene: &Scene<'_>, size: Size, offset: f32) -> Layout {
     let portrait_max = (430.0 * large).round();
     let inner_max = (380.0 * large).round();
     let title_px = clamp_font(1.45, 3.3, fixed3(2.8 * large), w, 1.0);
-    let artist_px = clamp_font(1.0, 1.8, fixed3(1.8 * large), w, 1.0);
+    // 歌手字号只比歌名小一点（原来 1.8 对 2.8 差太多）
+    let artist_px = clamp_font(1.0, 2.4, fixed3(2.2 * large), w, 1.0);
     let row_x = (w - row_width) / 2.0;
     let shows_portrait = w >= 768.0;
     let column_width = if shows_portrait { (0.28 * w).clamp(220.0, portrait_max.max(220.0)) } else { 0.0 };
@@ -108,37 +109,39 @@ pub fn layout(scene: &Scene<'_>, size: Size, offset: f32) -> Layout {
     let title_line = title_px * 1.06;
     // Padding-block 0.25em with margins -0.25em / -0.12em leaves 0.13em below the line boxes.
     let title_block = title_rows as f32 * title_line + 0.13 * title_px;
-    let album_line = 20.0;
     let glow = (lyric_px * 1.2).round();
     let rail_max_height = (520.0 * large).max(lyric_px * 1.18 * 7.0).round();
     let rail_height = (0.52 * h).clamp(280.0, rail_max_height.max(280.0));
     let rail_width = (780.0 * large).round().min(content_width + glow * 2.0);
     let describe = values.flag(manifest, "showDescription");
     let description_height = if describe { 16.0 + 34.0 } else { 0.0 };
+    // 头部只剩歌名 + 歌手两行，原来那条 56px 竖线和下面的专辑行都去掉了。
     let total = pad_y * 2.0
-        + artist_box
-        + 6.0
-        + 56.0
-        + 12.0
         + title_block
-        + album_line
+        + 8.0
+        + artist_box
         + 24.0
         + rail_height
         + description_height;
     let top = (h - total) / 2.0 + pad_y;
 
-    let artist = Rectangle { x: content_x, y: top, width: header_width, height: artist_box };
-    let rule = Rectangle { x: content_x, y: artist.y + artist_box + 6.0, width: 1.0, height: 56.0 };
+    // 上面歌名（大一点），下面歌手；不再有顶部歌手行、竖线、重复的专辑行。
     let title = Rectangle {
         x: content_x,
-        y: rule.y + 56.0 + 12.0,
+        y: top,
         width: header_width,
         height: title_rows as f32 * title_line,
     };
-    let album = Rectangle { x: content_x, y: title.y + title_block, width: header_width, height: album_line };
-    let heading = Rectangle { x: content_x, y: artist.y, width: header_width, height: album.y + album_line - artist.y };
-    let rail =
-        Rectangle { x: content_x - glow, y: album.y + album_line + 24.0, width: rail_width, height: rail_height };
+    let artist = Rectangle { x: content_x, y: title.y + title_block + 8.0, width: header_width, height: artist_box };
+    let rule = Rectangle { x: content_x, y: artist.y + artist_box, width: 0.0, height: 0.0 };
+    let album = Rectangle { x: content_x, y: artist.y + artist_box, width: header_width, height: 0.0 };
+    let heading = Rectangle { x: content_x, y: title.y, width: header_width, height: artist.y + artist_box - title.y };
+    let rail = Rectangle {
+        x: content_x - glow,
+        y: artist.y + artist_box + 24.0,
+        width: rail_width,
+        height: rail_height,
+    };
     let description = Rectangle { x: content_x, y: rail.y + rail_height, width: content_width, height: 50.0 };
     let capsule = (describe && !scene.monet.shell_capsule).then(|| {
         let label = capsule_label(scene);
@@ -221,10 +224,10 @@ pub fn capsule_label(scene: &Scene<'_>) -> String {
 fn mobile_landscape(scene: &Scene<'_>, size: Size, font_scale: f32) -> Layout {
     let p = crate::mobile_layout::landscape(size.width, size.height, scene.monet.mobile_insets, font_scale);
     let [x, y, w, h] = p.rail;
-    let artist_px = (p.main_px * 0.7).clamp(12., 16.);
+    let artist_px = (p.main_px * 0.78).clamp(12., 18.);
     let title_px = (p.main_px * 1.05).clamp(16., 22.);
-    let artist = Rectangle { x, y: scene.monet.mobile_insets[1] + 58., width: w, height: artist_px * 1.2 };
-    let title = Rectangle { x, y: artist.y + artist.height + 3., width: w, height: title_px * 1.06 };
+    let title = Rectangle { x, y: scene.monet.mobile_insets[1] + 58., width: w, height: title_px * 1.06 };
+    let artist = Rectangle { x, y: title.y + title.height + 3., width: w, height: artist_px * 1.2 };
     let empty = Rectangle { x, y, width: 0., height: 0. };
     Layout {
         lyric_px: p.main_px,
@@ -239,7 +242,7 @@ fn mobile_landscape(scene: &Scene<'_>, size: Size, font_scale: f32) -> Layout {
         title,
         title_rows: 1,
         album: empty,
-        heading: Rectangle { x, y: artist.y, width: w, height: y - artist.y },
+        heading: Rectangle { x, y: title.y, width: w, height: y - title.y },
         rail: Rectangle { x, y, width: w, height: h },
         capsule: None,
         description: empty,

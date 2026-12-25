@@ -4,14 +4,13 @@ use std::io::Write;
 
 use chacha20::cipher::{KeyIvInit, StreamCipher, StreamCipherSeek};
 use flate2::{Compression, write::GzEncoder};
-use rsa::BigUint;
-use rsa::rand_core::{OsRng, RngCore};
+use num_bigint::BigUint;
 
 use crate::OmniError;
 
 pub(super) fn random<const N: usize>() -> Result<[u8; N], OmniError> {
     let mut bytes = [0; N];
-    OsRng.try_fill_bytes(&mut bytes).map_err(|_| OmniError::Response("report entropy unavailable".into()))?;
+    getrandom::fill(&mut bytes).map_err(|_| OmniError::Response("report entropy unavailable".into()))?;
     Ok(bytes)
 }
 

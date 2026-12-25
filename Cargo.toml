@@ -45,7 +45,8 @@ rayon = "1.12.0"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "json", "form", "gzip", "deflate"] }
 ring = "=0.17.14"
 rquickjs = "=0.14.0"
-rsa = "=0.9.10"
+rsa = "=0.10.0"
+getrandom = "0.4"
 rumqttc = { version = "=0.25.1", default-features = false }
 rusqlite = { version = "0.41.1", features = ["bundled"] }
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }

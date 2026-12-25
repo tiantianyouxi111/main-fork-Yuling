@@ -33,6 +33,8 @@ pub struct Source {
     samples: Vec<f32>,
     streaming: bool,
     linear_seek: Arc<AtomicBool>,
+    rate_hint: u32,
+    channels_hint: usize,
 }
 
 impl Source {
@@ -109,6 +111,8 @@ impl Source {
             _ => 0.0,
         };
         let (track_id, time_base) = (track.id, track.time_base);
+        let rate_hint = params.sample_rate.unwrap_or(0);
+        let channels_hint = params.channels.as_ref().map(|channels| channels.count()).unwrap_or(0);
         Ok(Self {
             format,
             decoder,
@@ -118,25 +122,48 @@ impl Source {
             samples: Vec::new(),
             streaming: input.download.as_ref().is_some_and(|download| !download.progress().1),
             linear_seek,
+            rate_hint,
+            channels_hint,
         })
     }
 
     /// Decodes the next packet of the track; `None` at the end of the stream.
     pub fn next_packet(&mut self) -> Result<Option<Block<'_>>, PlayerError> {
         loop {
-            let Some(packet) = self.format.next_packet()? else { return Ok(None) };
+            let packet = match self.format.next_packet() {
+                Ok(packet) => packet,
+                // 链式 ogg（多段拼接/广播转存）读到底会要求换一条流。这里当成这段播完，
+                // 直接向上抛错会让整首歌当场停住，看着就是卡死。
+                Err(Error::ResetRequired) => {
+                    tracing::info!("stream requires reset (end of chained ogg)");
+                    return Ok(None);
+                }
+                Err(err) => return Err(err.into()),
+            };
+            let Some(packet) = packet else { return Ok(None) };
             if packet.track_id != self.track_id {
                 continue;
             }
             match self.decoder.decode(&packet) {
                 Ok(buffer) => {
-                    let channels = buffer.spec().channels().count();
-                    let rate = buffer.spec().rate();
+                    // 个别容器（链式 ogg 的尾包）会给出 0 的规格，直接拿去重建重采样器会失败停播。
+                    let channels = match buffer.spec().channels().count() {
+                        0 => self.channels_hint.max(1),
+                        count => count,
+                    };
+                    let rate = match buffer.spec().rate() {
+                        0 => self.rate_hint,
+                        rate => rate,
+                    };
                     self.samples.resize(buffer.samples_interleaved(), 0.0);
                     buffer.copy_to_slice_interleaved(&mut self.samples);
                     return Ok(Some(Block { samples: &self.samples, channels, rate }));
                 }
                 Err(Error::DecodeError(err)) => tracing::debug!(error = err, "skipping undecodable packet"),
+                // 解码器自己要求重置：重置后继续读，别让一个坏包停掉整首歌。
+                Err(Error::ResetRequired) => {
+                    self.decoder.reset();
+                }
                 Err(err) => return Err(err.into()),
             }
         }

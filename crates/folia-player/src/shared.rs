@@ -48,6 +48,12 @@ pub struct Shared {
     pending_base: AtomicF64,
     /// Frames the callback has played since the last flush.
     played_frames: AtomicU64,
+    /// Hardware-read frame counter reported by AAudio (stream lifetime total). 0 = unknown.
+    read_pos: AtomicU64,
+    /// `read_pos` captured at the last flush, so track position restarts from the same instant.
+    read_base: AtomicU64,
+    /// Wall-clock ms of the last successful `read_pos` update (stale protection).
+    read_at: AtomicU64,
     flush_requested: AtomicU64,
     flush_done: AtomicU64,
     /// Set by the decoder once every sample of the track is in the ring buffer.
@@ -68,6 +74,9 @@ impl Shared {
             base: AtomicF64::default(),
             pending_base: AtomicF64::default(),
             played_frames: AtomicU64::new(0),
+            read_pos: AtomicU64::new(0),
+            read_base: AtomicU64::new(0),
+            read_at: AtomicU64::new(0),
             flush_requested: AtomicU64::new(0),
             flush_done: AtomicU64::new(0),
             decoder_done: AtomicBool::new(false),
@@ -98,7 +107,19 @@ impl Shared {
         if self.flush_requested.load(Ordering::Acquire) != self.flush_done.load(Ordering::Acquire) {
             return self.pending_base.load();
         }
-        self.base.load() + self.played_frames.load(Ordering::Acquire) as f64 / f64::from(rate)
+        let written = self.played_frames.load(Ordering::Acquire);
+        let read = self.read_pos.load(Ordering::Acquire);
+        let read_base = self.read_base.load(Ordering::Acquire);
+        // 进度只能用「硬件已经播出去」的帧数。以前用写入量，缓冲区里还没出声的那一截全被算进来了，
+        // 缓冲开到 85ms 之后 UI（歌词、进度条）就整体超前近 85ms——中英日歌一律抢跑。
+        // 拿不到硬件位置（老设备/流刚重建）才退回写入量。
+        let fresh = now_ms().saturating_sub(self.read_at.load(Ordering::Acquire)) < 800;
+        let frames = if read > read_base && fresh {
+            (read - read_base).min(written)
+        } else {
+            written
+        };
+        self.base.load() + frames as f64 / f64::from(rate)
     }
 
     /// Asks the callback to drop buffered samples; playback then reports `base` as its position.
@@ -121,6 +142,22 @@ impl Shared {
         self.played_frames.store(0, Ordering::Release);
         self.flush_done.store(requested, Ordering::Release);
         true
+    }
+
+    /// Hardware-read position from AAudio (frames over the stream's lifetime).
+    pub fn set_read_pos(&self, pos: u64) {
+        let base = self.read_base.load(Ordering::Acquire);
+        if pos < base {
+            // 流被重建（换设备/音频焦点回来）后计数器归零，基准跟着重来，不然会一直走 fallback。
+            self.read_base.store(pos, Ordering::Release);
+        }
+        self.read_pos.store(pos, Ordering::Release);
+        self.read_at.store(now_ms(), Ordering::Release);
+    }
+
+    /// Called by the callback right after a flush: the new track starts counting here.
+    pub fn mark_flush(&self) {
+        self.read_base.store(self.read_pos.load(Ordering::Acquire), Ordering::Release);
     }
 
     pub fn add_played(&self, frames: u64) {
@@ -165,4 +202,11 @@ mod control_tests {
         assert!(s.take_flush());
         assert_eq!(s.position(48000), 37.5);
     }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }

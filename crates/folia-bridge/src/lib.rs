@@ -190,17 +190,6 @@ pub struct LyricSnapshot {
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
-pub struct PlatformInfo {
-    pub id: String,
-    pub name: String,
-    pub short_name: String,
-    pub letter: String,
-    pub color: u32,
-    pub login_title: String,
-    pub login_note: String,
-}
-
-#[derive(Clone, Debug, uniffi::Record)]
 pub struct CustomSourceInfo {
     pub id: String,
     pub name: String,
@@ -210,6 +199,24 @@ pub struct CustomSourceInfo {
     pub homepage: String,
     pub platforms: Vec<String>,
     pub enabled: bool,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct SourceJobSnapshot {
+    pub running: bool,
+    pub error_key: String,
+    pub finished: u64,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct PlatformInfo {
+    pub id: String,
+    pub name: String,
+    pub short_name: String,
+    pub letter: String,
+    pub color: u32,
+    pub login_title: String,
+    pub login_note: String,
 }
 
 #[derive(Clone, Debug, uniffi::Record)]

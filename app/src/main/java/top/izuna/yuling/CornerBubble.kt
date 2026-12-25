@@ -52,6 +52,7 @@ internal fun CornerBubble(
     dockGlassAlpha: Float = 1f, dockFrost: FrostBackdrop? = null, dockFrostWeight: Float = 0f,
     dockGlyphSize: Dp? = null, dockGlyph: SceneGlyph = SceneGlyph.User, dockEnabled: Boolean = true, liveHeight: Boolean = false, attachedToPlayer: Boolean = false, dockMotion: CornerMotion? = null, backTurn: FloatArray? = null,
     liquidGlass: Boolean = true, liquidGlassSeed: Float = if (title != null) (if (right) 1.9f else 4.3f) else 6.1f,
+    silkHalo: Boolean = false, silkShape: Int = 1, silkPalette: Int = 3,
     secondaryGlyph: SceneGlyph = SceneGlyph.Back, secondaryLabel: String? = null, secondaryEnabled: Boolean = false,
     onSecondaryPressed: (Boolean)->Unit = {}, onSecondary: ()->Unit = {},
     onPressed: (Boolean)->Unit, onGeometryChanged: ()->Unit, onClick: ()->Unit, content: @Composable ()->Unit,
@@ -125,6 +126,15 @@ internal fun CornerBubble(
             }
         }.single().measure(Constraints.fixed(max(1,(r.width*density).roundToInt()),max(1,(r.height*density).roundToInt())))
         val fade=motion.iconAlpha()
+        val halo = if (silkHalo && avatar != null) {
+            // 画布 = 头像直径 × 2.35，跟幻湖播放条同一比例，浮光的微尘才够地方摊开。
+            val sidePx = (dockWidth.toPx()*2.35f).roundToInt().coerceAtLeast(8)
+            subcompose("silk") {
+                SilkHalo(Modifier.fillMaxSize(), frame = frame, dark = dark,
+                    alpha = ((1f - motion.progress)*fade).coerceIn(0f, 1f),
+                    shape = silkShape, palette = silkPalette)
+            }.single().measure(Constraints.fixed(sidePx, sidePx))
+        } else null
         val icon=subcompose("icon") {
             val ink=MaterialTheme.colorScheme.onSurface
             val glyphFraction=dockGlyphSize?.let { it.value/dockWidth.value } ?: (21f/CORNER_BUTTON_DIAMETER) // 19dp → 21dp; retain press scaling.
@@ -154,14 +164,16 @@ internal fun CornerBubble(
         val surfaceHeight = if (motion.bottomOrigin) motion.layoutHeight.dp.roundToPx()
             else max(ceil(r.bottom*density).toInt(),body?.height?:CORNER_BUTTON_DIAMETER.dp.roundToPx())
         layout(width+pad*2,surfaceHeight+pad*2) {
+            val anchorX=motion.anchorX(r,dockWidth.value*.5f*motion.pressScaleX)
+            val iconRadiusY=dockHeight.value*.5f*motion.pressScaleY
+            val anchorY=if(motion.bottomOrigin) r.bottom-iconRadiusY else r.top+iconRadiusY
+            halo?.placeWithLayer(pad+((anchorX+dx)*density-halo.width*.5f).roundToInt(),
+                pad+((anchorY+dy)*density-halo.height*.5f).roundToInt()) { alpha=(1f-motion.progress) }
             glass.place(pad+(r.left*density).roundToInt(),pad+(r.top*density).roundToInt())
             body?.placeWithLayer(pad,pad) {
                 frame.value
                 shape=CornerClip(motion.rect(),motion.radius());clip=true
             }
-            val anchorX=motion.anchorX(r,dockWidth.value*.5f*motion.pressScaleX)
-            val iconRadiusY=dockHeight.value*.5f*motion.pressScaleY
-            val anchorY=if(motion.bottomOrigin) r.bottom-iconRadiusY else r.top+iconRadiusY
             back?.placeWithLayer(pad+((anchorX+dx)*density-back.width*.5f).roundToInt(),pad+((anchorY+dy)*density-back.height*.5f).roundToInt()) {
                 alpha=fade*cornerSmooth(dockMotion?.progress?:0f)
                 scaleX=motion.iconScale();scaleY=motion.iconScale()
@@ -228,11 +240,13 @@ private fun PinnedBubbleContents(title: String,right: Boolean,dark: Boolean,moti
         }.single().measure(Constraints(maxWidth=(w-inset*2).coerceAtLeast(0),maxHeight=(maxHeight-top).coerceAtLeast(0)))
         val headerX=if(right) (w-inset-header.width).coerceAtLeast(inset) else inset
         val contentTop=(top+header.height+10.dp.roundToPx()).coerceAtMost(maxHeight)
+        // 滚动视口要比卡片底边高一截，否则最后一行会在圆角底边上被切掉半截字，看着像黑边。
+        val floor=16.dp.roundToPx()
         val body=subcompose("scroll") {
             Box(Modifier.verticalScroll(scroll)) {
                 BubbleRows(motion,frame,{scroll.value},contentTop/density,content)
             }
-        }.single().measure(Constraints(minWidth=w,maxWidth=w,maxHeight=(maxHeight-contentTop).coerceAtLeast(0)))
+        }.single().measure(Constraints(minWidth=w,maxWidth=w,maxHeight=(maxHeight-contentTop-floor).coerceAtLeast(0)))
         layout(w,contentTop+body.height) {
             body.place(0,contentTop)
             header.placeWithLayer(headerX,top) {

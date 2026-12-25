@@ -172,4 +172,8 @@ pub struct MonetAppearance {
     pub word_colors: Vec<WordColor>,
     pub lyrics_icons: Vec<String>,
     pub description: Option<String>,
+    /// 彩虹歌词：每个字沿色相环取色，唱到的字更亮更饱和。
+    pub rainbow: bool,
+    /// 彩虹柱状频谱：柱状样式下每根柱一个色相。
+    pub rainbow_bars: bool,
 }

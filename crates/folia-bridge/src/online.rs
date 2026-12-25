@@ -98,6 +98,27 @@ impl<T> Default for Slot<T> {
     }
 }
 
+/// One imported LX script as the settings list needs it: identity, header text, and activation.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SourceEntry {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub version: String,
+    pub author: String,
+    pub homepage: String,
+    pub platforms: Vec<String>,
+    pub enabled: bool,
+}
+
+/// Import/enable/delete/replace share one worker so the list never shows two half-applied states.
+#[derive(Default)]
+struct SourceJobs {
+    running: bool,
+    error: String,
+    finished: u64,
+}
+
 struct State {
     login_generation: u64,
     login_task: Option<tokio::task::AbortHandle>,
@@ -113,6 +134,7 @@ struct State {
     collections: HashMap<String, Collection>,
     open: HashMap<String, Slot<Vec<Track>>>,
     local_matches: HashMap<String, Option<Track>>,
+    sources: SourceJobs,
 }
 
 impl State {
@@ -145,6 +167,7 @@ impl State {
             collections: HashMap::new(),
             open: HashMap::new(),
             local_matches: HashMap::new(),
+            sources: SourceJobs::default(),
         }
     }
 }
@@ -177,6 +200,129 @@ impl OnlineHost {
 
     pub(crate) fn sources_ready(&self) -> SourceReadiness {
         self.sources_ready.clone()
+    }
+
+    pub(crate) fn source_jobs(&self) -> (bool, String, u64) {
+        let guard = self.state.lock();
+        (guard.sources.running, guard.sources.error.clone(), guard.sources.finished)
+    }
+
+    fn begin_source(&self) -> bool {
+        let mut guard = self.state.lock();
+        if guard.sources.running {
+            return false;
+        }
+        guard.sources.running = true;
+        guard.sources.error.clear();
+        true
+    }
+
+    pub(crate) fn begin_import_source(&self, url: String) {
+        if !self.begin_source() {
+            return;
+        }
+        let omni = self.omni.clone();
+        let state = Arc::clone(&self.state);
+        self.runtime.spawn(async move {
+            let result = match omni.import_source_url(&url).await {
+                Err(error) => {
+                    tracing::warn!(error = &error as &dyn std::error::Error, "custom source import failed");
+                    Err(label_key(&error))
+                }
+                Ok(settings) => {
+                    // A freshly pasted source is what the user came to use, so switch it on unless it already was.
+                    let imported = settings.scripts.last().map(|source| source.id.clone()).unwrap_or_default();
+                    if !settings.enabled.iter().any(|active| *active == imported) {
+                        let (omni, activated) = (omni.clone(), imported);
+                        if let Ok(Err(error)) = blocking(omni, move |omni| omni.enable_source(&activated, true)).await
+                        {
+                            tracing::warn!(error = &error as &dyn std::error::Error, "imported source stayed disabled");
+                        }
+                    }
+                    Ok(())
+                }
+            };
+            finish_source(&state, result);
+        });
+    }
+
+    /// Imports the new link first and only then drops the old id, so a failed download never loses the entry.
+    pub(crate) fn begin_replace_source(&self, id: String, url: String) {
+        if !self.begin_source() {
+            return;
+        }
+        let omni = self.omni.clone();
+        let state = Arc::clone(&self.state);
+        self.runtime.spawn(async move {
+            let result = match omni.import_source_url(&url).await {
+                Err(error) => {
+                    tracing::warn!(error = &error as &dyn std::error::Error, "custom source replace failed");
+                    Err(label_key(&error))
+                }
+                Ok(settings) => {
+                    let new_id = settings.scripts.last().map(|source| source.id.clone()).unwrap_or_default();
+                    let index = settings.scripts.iter().position(|source| source.id == id).unwrap_or(usize::MAX);
+                    let was_enabled = settings.enabled.iter().any(|active| *active == id);
+                    let removal = {
+                        let (omni, old) = (omni.clone(), id.clone());
+                        match blocking(omni, move |omni| omni.remove_source(&old)).await {
+                            Ok(Ok(_)) => Ok(()),
+                            Ok(Err(error)) => Err(label_key(&error)),
+                            Err(()) => Err("options.sourceErrorScript".to_owned()),
+                        }
+                    };
+                    if removal.is_ok() {
+                        if index != usize::MAX {
+                            let (omni, moved) = (omni.clone(), new_id.clone());
+                            if let Ok(Err(error)) = blocking(omni, move |omni| omni.move_source(&moved, index)).await {
+                                tracing::warn!(error = &error as &dyn std::error::Error, "replaced source kept its old position");
+                            }
+                        }
+                        if was_enabled {
+                            let (omni, activated) = (omni.clone(), new_id);
+                            if let Ok(Err(error)) = blocking(omni, move |omni| omni.enable_source(&activated, true)).await
+                            {
+                                tracing::warn!(error = &error as &dyn std::error::Error, "replaced source stayed disabled");
+                            }
+                        }
+                    }
+                    removal
+                }
+            };
+            finish_source(&state, result);
+        });
+    }
+
+    pub(crate) fn begin_enable_source(&self, id: String, enabled: bool) {
+        if !self.begin_source() {
+            return;
+        }
+        let omni = self.omni.clone();
+        let state = Arc::clone(&self.state);
+        self.runtime.spawn(async move {
+            let result = match blocking(omni, move |omni| omni.enable_source(&id, enabled)).await {
+                Ok(Ok(_)) => Ok(()),
+                Ok(Err(error)) => Err(label_key(&error)),
+                Err(()) => Err("options.sourceErrorScript".to_owned()),
+            };
+            finish_source(&state, result);
+        });
+    }
+
+    pub(crate) fn begin_remove_source(&self, id: String) {
+        if !self.begin_source() {
+            return;
+        }
+        let omni = self.omni.clone();
+        let state = Arc::clone(&self.state);
+        self.runtime.spawn(async move {
+            let result = match blocking(omni, move |omni| omni.remove_source(&id)).await {
+                Ok(Ok(_)) => Ok(()),
+                Ok(Err(error)) => Err(label_key(&error)),
+                Err(()) => Err("options.sourceErrorScript".to_owned()),
+            };
+            finish_source(&state, result);
+        });
     }
 
     pub(crate) fn start(cache: &Path, config: &Path, data: &Path) -> Result<Self, BridgeError> {
@@ -1314,6 +1460,19 @@ fn clean_local_query(path: &Path) -> Option<String> {
         return None;
     }
     Some(trimmed.to_owned())
+}
+
+fn label_key(error: &folia_omni::lx::SourceError) -> String {
+    error.label_key().to_owned()
+}
+
+fn finish_source(state: &Arc<Mutex<State>>, result: Result<(), String>) {
+    let mut guard = state.lock();
+    guard.sources.running = false;
+    guard.sources.finished = guard.sources.finished.wrapping_add(1);
+    if let Err(key) = result {
+        guard.sources.error = key;
+    }
 }
 
 async fn blocking<T: Send + 'static>(omni: Omni, job: impl FnOnce(Omni) -> T + Send + 'static) -> Result<T, ()> {

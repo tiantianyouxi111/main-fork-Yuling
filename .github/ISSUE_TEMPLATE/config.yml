@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 用户交流群 / 官方频道
+    url: https://github.com/Jokehjh/Yuling#readme
+    about: 装不上、闪退这类一句话说不清的问题，直接进群（QQ 群 1130479879）更快。
+  - name: 安全漏洞
+    url: https://github.com/Jokehjh/Yuling/security/advisories/new
+    about: 请不要公开提交 issue，用私密漏洞报告。

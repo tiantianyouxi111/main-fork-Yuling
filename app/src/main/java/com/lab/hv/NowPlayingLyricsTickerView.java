@@ -96,7 +96,10 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
    private static final float DISTANCE_ALPHA_FLOOR = 0.35F;
    private static final float TRANSLATION_ALPHA = 0.7F;
    // Shared by karaoke rows waiting off-anchor and unrevealed glyphs in the target row.
-   private static final float KARAOKE_STANDBY_ALPHA = 0.3F;
+   private static final float KARAOKE_STANDBY_ALPHA_DARK = 0.3F;
+   private static final float KARAOKE_STANDBY_ALPHA_LIGHT = 0.62F;
+   // 浅色纸底上 0.3 的未唱色基本等于消失，浅色单独抬到 0.62。
+   private float karaokeStandbyAlpha = KARAOKE_STANDBY_ALPHA_DARK;
    /** Monet rainbow: waiting rows stay white on the dark stage; light mode uses a light grey. */
    private static final int MONET_RAINBOW_WAITING_COLOR = 0xFF95CEFF;
    /** Light-mode waiting-row ink; with the standby alpha this renders as a light grey on paper. */
@@ -220,6 +223,8 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
    private static final float KARAOKE_WORD_LONG_NOTE_LIFT_SCALE = 1.2F;
    private static final int KARAOKE_GLYPH_LIFT_TRAILING_SOURCE_WINDOW = 3;
    private static final float ROW_RENDER_ALPHA_EPSILON = 0.003F;
+   /** 行从熄灭回到可见的门槛，比熄灭门槛高，避免边界上每帧来回切可见性。 */
+   private static final float ROW_RENDER_VISIBILITY_ENTER_ALPHA = 0.02F;
    private static final float ROW_RENDER_VIEWPORT_EXTRA_ROWS = 3.0F;
    private static final long PLAYBACK_VISUAL_SYNC_SNAP_MS = 120L;
    private static final long PLAYBACK_VISUAL_SYNC_MAX_STEP_MS = 24L;
@@ -352,6 +357,8 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
    private long reportedPlaybackPositionMs;
    private long reportedUptimeMs;
    private float reportedPlaybackSpeed;
+   /** 视觉时间的记忆：播放中只前进，倒退只在真正 seek（positionDiscontinuity）时允许。 */
+   private long lastVisualPositionMs = Long.MIN_VALUE;
    private long lyricsParseToken;
    private boolean lyricsParseInFlight;
    @NonNull
@@ -368,6 +375,10 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
    private int monetRainbowBase;
    @Nullable
    private int[] monetLineOrdinalsCache;
+   /** 用户自定义的已唱歌词色，0 表示跟主题。只作用于歌词行，不碰歌名歌手。 */
+   private int customLyricColor;
+   /** 用户自定义的未唱歌词色，0 表示跟已唱同色（只淡下去）。 */
+   private int customPendingColor;
    private boolean darkMode;
    private boolean hdrHighlightEnabled;
    private float hdrWhiteRatio;
@@ -396,6 +407,10 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
    private boolean lyricsStyleRebuildPending;
    private boolean monetManagedSizing;
    private boolean monetLandscape;
+   /** 紫金歌词：唱到的字是岚紫，没唱到的是谷金，交界那一段逐字渐变。 */
+   private boolean duoToneLyrics;
+   private int duoRevealedColor = 0xFF967FA9;
+   private int duoPendingColor = 0xFFDFAE54;
    private boolean monetMetricsPending;
    private final Runnable lyricsStyleRebuild = () -> {
       this.lyricsStyleRebuildPosted = false;
@@ -591,7 +606,19 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
    private boolean timedLyricsFrameLoopActive;
    private boolean timedLyricsFrameDispatching;
    private long timedLyricsFrameDueUptimeMs;
-   private final Runnable timedLyricsFrameRunnable;
+   private Runnable timedLyricsFrameRunnable;
+   /**
+    * 本帧统一的时间基准。同一帧里 trackContainer、逐字高亮、lag 弹簧、模糊半径全都查这一个值：
+    * 以前它们各自取 uptimeMillis，同一帧里能差出 0～1ms，动画步长就互相错开，画面上表现为
+    * 整块文字在极为轻微地抖。现在每帧只算一次。
+    */
+   private long frameRenderPositionMs = Long.MIN_VALUE;
+   private final android.view.Choreographer.FrameCallback timedLyricsFrameCallback = frameTimeNanos -> {
+      this.timedLyricsFrameCallbackQueued = false;
+      this.frameRenderPositionMs = this.resolveRenderPositionMsLive();
+      this.timedLyricsFrameRunnable.run();
+   };
+   private boolean timedLyricsFrameCallbackQueued;
    private float presentationProgress = 1.0F;
    private float presentationTarget = 1.0F;
    @Nullable
@@ -753,6 +780,9 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
          public void run() {
             NowPlayingLyricsTickerView.this.timedLyricsFrameLoopActive = false;
             NowPlayingLyricsTickerView.this.timedLyricsFrameDueUptimeMs = Long.MAX_VALUE;
+            // postDelayed 唤醒这条路不经过 Choreographer 回调，帧时间戳必须在这里自己刷新，
+            // 否则本帧用的是上一次歌词帧留下的旧毫秒（见 resolveRenderPositionMs）。
+            NowPlayingLyricsTickerView.this.frameRenderPositionMs = NowPlayingLyricsTickerView.this.resolveRenderPositionMsLive();
             if (NowPlayingLyricsTickerView.this.shouldScheduleTimedLyricsFrame()) {
                NowPlayingLyricsTickerView.this.timedLyricsFrameDispatching = true;
 
@@ -877,14 +907,74 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
       return executor;
    }
 
+   /** 紫金歌词：唱到的字岚紫、没唱到的字谷金（打开/关闭都会立刻重画）。 */
+   public void setDuoToneLyrics(boolean enabled) {
+      if (this.duoToneLyrics != enabled) {
+         this.duoToneLyrics = enabled;
+         this.refreshRowColors();
+         this.invalidateLyricRows();
+         this.invalidate();
+      }
+   }
+
+   /**
+    * 岚紫/谷金按主题归一：深色提亮、浅色压暗，两色在各自背景上都不过曝、也不发灰。
+    * 归一目标分开给——金色本来就亮，压到紫色的目标值会变棕。
+    */
+   private static int duoShade(int rgb, float target) {
+      float r = (rgb >> 16) & 0xFF;
+      float g = (rgb >> 8) & 0xFF;
+      float b = rgb & 0xFF;
+      float luma = 0.299F * r + 0.587F * g + 0.114F * b;
+      if (luma <= 0.0F) return rgb;
+      float k = target / luma;
+      if (k < 0.45F) k = 0.45F;
+      if (k > 1.7F) k = 1.7F;
+      int nr = Math.min(255, Math.round(r * k));
+      int ng = Math.min(255, Math.round(g * k));
+      int nb = Math.min(255, Math.round(b * k));
+      return 0xFF000000 | (nr << 16) | (ng << 8) | nb;
+   }
+
+   /**
+    * 紫金色是绘制期按行状态现算的（唱到的行岚紫、没唱的行谷金），基础字色并不会变，所以
+    * setTextColor 的"颜色没变就早退"会把重绘也一起省掉。这里把每个行 view 直接标脏。
+    */
+   private void invalidateLyricRows() {
+      for (int i = 0; i < this.rowHolders.size(); i++) {
+         this.rowHolders.get(i).row.invalidate();
+      }
+   }
+
    public void applyDarkMode(boolean darkMode) {
       this.darkMode = darkMode;
-      this.activeTextColor = darkMode ? -527380 : -15066598;
+      // 岚紫 RGB 150,127,169 / 谷金 RGB 223,174,84（图里那套水墨紫金）。
+      this.duoRevealedColor = duoShade(0x967FA9, darkMode ? 208.0F : 118.0F);
+      this.duoPendingColor = duoShade(0xDFAE54, darkMode ? 212.0F : 112.0F);
+      this.karaokeStandbyAlpha = darkMode ? KARAOKE_STANDBY_ALPHA_DARK : KARAOKE_STANDBY_ALPHA_LIGHT;
+      this.activeTextColor = this.customLyricColor != 0 ? this.customLyricColor : (darkMode ? -527380 : -15066598);
       this.inactiveTextColor = darkMode ? -1493699604 : -1944446438;
       int hintColor = darkMode ? -1191709716 : -1726342630;
       this.nonLyricHintView.setTextColorInt(hintColor);
       this.pressedRowCardView.setCardColor(darkMode ? this.withColorAlpha(-527380, 0.12F) : this.withColorAlpha(-15066598, 0.07F));
       this.refreshRowColors();
+      if (this.duoToneLyrics) {
+         this.invalidateLyricRows();
+      }
+   }
+
+   /** 未唱行的基色：没单独设过就跟已唱色走。 */
+   private int pendingBaseColor() {
+      return this.customPendingColor != 0 ? this.customPendingColor : this.activeTextColor;
+   }
+
+   public void setCustomLyricColor(int activeArgb, int pendingArgb) {
+      if (this.customLyricColor == activeArgb && this.customPendingColor == pendingArgb) {
+         return;
+      }
+      this.customLyricColor = activeArgb;
+      this.customPendingColor = pendingArgb;
+      this.applyDarkMode(this.darkMode);
    }
 
    public void setHdrHighlightEnabled(boolean enabled, float whiteRatio) {
@@ -1244,20 +1334,38 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
    public void setMonetTextSize(float mainPx, float subtitlePx, boolean landscape) {
       if (mainPx <= 0 || subtitlePx <= 0) return;
       monetManagedSizing = true;
-      if (Math.abs(mainPx-charTextPx)<.01f && Math.abs(subtitlePx-translationCharTextPx)<.01f
+      // 0.5px 以内的字号差肉眼看不出来，但它足以改变下面几个 round 结果、并让整块文字重新
+      // measure/layout。以前按 0.01px 判等，画布 insets 的浮点微动每 250ms 轮询就能触发一次
+      // 全量重排，看上去就是文字在整块地抖。
+      // 字号容差按"肉眼看不出"的实际量给到 0.75px：这个量级在 720p 上完全不可见，
+      // 但它会让整行字距重新量一遍、每个字形左右微移零点几像素。Rust 画布每 250ms 回传
+      // 一次 bounds，这点微动叠起来就是"整块文字在轻轻呼吸/发颤"——正是反复反馈的那个抖。
+      // 真正需要换字号（横竖屏、窗口尺寸变化、设置改动）时差异远大于 0.75px，不受影响。
+      if (Math.abs(mainPx-charTextPx)<.75f && Math.abs(subtitlePx-translationCharTextPx)<.75f
             && monetLandscape == landscape) return;
+      int nextRowHeight = Math.max(1, Math.round(mainPx * 1.3f));
+      int nextTranslationRowHeight = Math.max(1, Math.round(subtitlePx * 1.25f));
+      int nextGap = Math.round(landscape ? mainPx*.42f : dpF(42f));
+      boolean geometryChanged = nextRowHeight != rowHeightPx
+            || nextTranslationRowHeight != translationRowHeightPx
+            || nextGap != sentenceGapPx;
       monetLandscape = landscape;
       charTextPx = mainPx;
       translationCharTextPx = subtitlePx;
-      rowHeightPx = Math.max(1, Math.round(mainPx * 1.3f));
-      translationRowHeightPx = Math.max(1, Math.round(subtitlePx * 1.25f));
-      sentenceGapPx = Math.round(landscape ? mainPx*.42f : dpF(42f));
+      rowHeightPx = nextRowHeight;
+      translationRowHeightPx = nextTranslationRowHeight;
+      sentenceGapPx = nextGap;
       blurViewportExtraPx = Math.max(rowHeightPx, translationRowHeightPx) * 2f;
       wrapMeasurePaint.setTextSize(mainPx);
       // Do not rebuild at the old portrait width and then immediately rebuild at the
       // new width. Keep parsed/timed lines and resolve the final metrics in onLayout.
-      monetMetricsPending = true;
-      requestLayout();
+      if (geometryChanged) {
+         monetMetricsPending = true;
+         requestLayout();
+      } else {
+         // 行框架没变：只要按新字号重绘，不要惊动 layout。
+         invalidate();
+      }
    }
 
    public void setLyricsText(@Nullable String text) {
@@ -2918,6 +3026,9 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
             && (forcePosition || Math.abs(syncDriftMs) > PLAYBACK_VISUAL_SYNC_SNAP_MS);
       if (positionDiscontinuous) {
          this.clearTimedVisualProgressState();
+         // 跨度超过吸附阈值就是一次 seek/拖动：视觉时间的单调记忆必须清掉，否则会卡在旧位置。
+         this.lastVisualPositionMs = Long.MIN_VALUE;
+         this.frameRenderPositionMs = Long.MIN_VALUE;
       }
 
       if (canSmoothSyncDrift) {
@@ -2977,6 +3088,10 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
    /** Forces the rows and the track onto the freshly reported position without animating. */
    private void positionDiscontinuity() {
       this.clearTimedVisualProgressState();
+      // 真 seek：允许视觉时间往回。
+      this.lastVisualPositionMs = Long.MIN_VALUE;
+      // 本帧统一时间也必须立刻失效，否则这一帧还会用跳转前的时间算位置。
+      this.frameRenderPositionMs = Long.MIN_VALUE;
       this.stopTrackAnimator();
       this.clearRowLagAnimations();
       if (this.rowBuildActive) return;
@@ -4101,7 +4216,12 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
          this.timedLyricsFrameLoopActive = true;
          this.timedLyricsFrameDueUptimeMs = dueUptimeMs;
          if (delayMs <= 0L) {
-            this.postOnAnimation(this.timedLyricsFrameRunnable);
+            // 直接挂 Choreographer 的帧回调，不再经 postOnAnimation 再转一次消息：120Hz 屏上
+            // 就是每 8.3ms 一帧，60Hz 屏上每 16.7ms 一帧，动画永远跟满刷新率，不会被人为节流。
+            if (!this.timedLyricsFrameCallbackQueued) {
+               this.timedLyricsFrameCallbackQueued = true;
+               android.view.Choreographer.getInstance().postFrameCallback(this.timedLyricsFrameCallback);
+            }
          } else {
             this.postDelayed(this.timedLyricsFrameRunnable, delayMs);
          }
@@ -4110,8 +4230,13 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
 
    private void stopTimedLyricsFrameLoop() {
       this.removeCallbacks(this.timedLyricsFrameRunnable);
+      if (this.timedLyricsFrameCallbackQueued) {
+         this.timedLyricsFrameCallbackQueued = false;
+         android.view.Choreographer.getInstance().removeFrameCallback(this.timedLyricsFrameCallback);
+      }
       this.timedLyricsFrameLoopActive = false;
       this.timedLyricsFrameDueUptimeMs = Long.MAX_VALUE;
+      this.frameRenderPositionMs = Long.MIN_VALUE;
    }
 
    private long resolveNextTimedLyricsFrameDelayMs(long renderPositionMs) {
@@ -5003,16 +5128,9 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
    }
 
    private void dispatchLyricLineClick(float localY) {
-      if (this.lyricSeekListener != null && !this.sourceGroups.isEmpty()) {
-         int holderIndex = this.findRowHolderIndexAtLocalY(localY);
-         if (holderIndex >= 0 && holderIndex < this.rowHolders.size()) {
-            RowHolder holder = (RowHolder)this.rowHolders.get(holderIndex);
-            long seekMs = this.resolveSeekTimeForSource(holder.sourceIndex);
-            if (seekMs >= 0L) {
-               this.lyricSeekListener.onLyricSeekRequested(Math.max(0L, seekMs + this.lyricsDelayMs));
-               return;
-            }
-         }
+      // 点某句歌词什么都不做：一点就 seek 的误触就是这么来的。定位条只随手动滑动浮出。
+      if (!this.sourceGroups.isEmpty() && this.findRowHolderIndexAtLocalY(localY) >= 0) {
+         return;
       }
       if (this.blankTapListener != null) {
          this.blankTapListener.run();
@@ -5699,14 +5817,22 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
 
       for(int i = 0; i < this.sourceGroups.size(); ++i) {
          SourceGroup group = (SourceGroup)this.sourceGroups.get(i);
-         float focusProgress = this.resolveSourceControlFocusProgress(group.sourceIndex, group.prepCountdown);
-         float controlScale = 1.0F + 0.04F * focusProgress;
-         float prepRevealProgress = group.prepCountdown ? this.resolveStablePrepRevealProgress(group, renderPositionMs) : 1.0F;
+         // 聚焦放大（+4%）只由 setContentPresentationScale 以 transform 呈现，不占布局。
+         // 以前这里把 1+0.04*focusProgress 乘进行高/换行间距/译文行高再取整：换行过渡的
+         // 几百毫秒里 focusProgress 逐帧变化，取整后的行高在相邻两个整数之间反复来回
+         // （例如 44px↔45px），contentHeightPx 每帧都变一次，轨道目标每帧跟着变，整块
+         // 文字就上下抖一下——这正是"这一句唱完、下一句接上"那一瞬间的整体抖动。
+         float controlScale = 1.0F;
+         // 预排展开进度以前也乘进行高/换行间距/句距再取整：下一句在唱前几秒"长出来"的
+         // 过程中，行高每帧都换一个整数，contentHeightPx 与后面每一句的 topYInTrack 跟着
+         // 每帧变——整块歌词被一行一行地推着上下抖。行高必须恒定，展开改由 alpha 淡入表达。
+         if (group.prepCountdown) {
+            group.geometryPrepReveal = this.resolveStablePrepRevealProgress(group, renderPositionMs);
+         }
          // A focus change changes only the outgoing/incoming sentence's local geometry.
          // Later sentences keep their exact integer row frames, shifted by the prefix delta.
          // Translation cascades and countdowns retain their original per-row rounding below.
          if (!metricsChanged && group.geometryControlScale == controlScale
-               && group.geometryPrepReveal == prepRevealProgress
                && (group.translationRowCount == 0
                      || group.geometryTranslationVersion == this.translationGeometryVersion)) {
             int delta = topCursor - group.geometryTopPx;
@@ -5733,12 +5859,12 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
 
          for(int rowIndex = 0; rowIndex < group.mainRowCount; ++rowIndex) {
             RowHolder holder = (RowHolder)this.rowHolders.get(group.firstMainRowIndex + rowIndex);
-            int rowHeight = Math.max(0, Math.round((float)scaledMainRowHeightPx * prepRevealProgress));
+            int rowHeight = scaledMainRowHeightPx;
             holder.top = topCursor;
             holder.bottom = topCursor + rowHeight;
             topCursor = holder.bottom;
             if (rowIndex < group.mainRowCount - 1) {
-               topCursor += Math.round((float)scaledWrapRowGapPx * prepRevealProgress);
+               topCursor += scaledWrapRowGapPx;
             }
          }
 
@@ -5763,12 +5889,11 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
             }
          }
 
-         lastSentenceGapPx = Math.round((float)this.sentenceGapPx * prepRevealProgress);
+         lastSentenceGapPx = this.sentenceGapPx;
          topCursor += lastSentenceGapPx;
          group.geometryHeightPx = topCursor - group.geometryTopPx;
          group.geometrySentenceGapPx = lastSentenceGapPx;
          group.geometryControlScale = controlScale;
-         group.geometryPrepReveal = prepRevealProgress;
          group.geometryTranslationVersion = this.translationGeometryVersion;
       }
 
@@ -5840,7 +5965,10 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
          if (passedProgress > 0.0F) {
             presentationScale *= 1.0F + (PASSED_SOURCE_MIN_SCALE - 1.0F) * passedProgress;
          }
-         if (group.presentationScale == presentationScale) continue;
+         // 和行内那层一样按台阶比较：不然每一帧的微小变化都会传导成一次整行字形重排。
+         // 这里的台阶必须比行内那层（0.005）细得多：组值还要负责"记住最终目标"，
+         // 用同一档 0.005 会把过渡最后一步丢掉，放大永远收不到 4%，各句还停在不同的档上。
+         if (Math.abs(group.presentationScale - presentationScale) < 0.0005F) continue;
          group.presentationScale = presentationScale;
          for (int r = group.firstRowIndex; r <= group.lastRowIndex; r++) {
             ((RowHolder)this.rowHolders.get(r)).row.setContentPresentationScale(presentationScale);
@@ -5851,27 +5979,22 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
    private long buildFocusGeometrySignature() {
       long signature = 17L;
       signature = signature * 31L + (this.manualScrollActive ? 1L : 0L);
-      signature = signature * 31L + (this.sourceAlphaTransitionActive ? 1L : 0L);
+      // 这里只放"会改变行框架"的量。sourceAlphaTransition*、passedRevealProgress 是逐帧
+      // 连续的过渡值，以前也进了签名，导致换行的几百毫秒里每一帧都判定几何变了，于是每帧
+      // 重新 measure + layout 全部行 view（并重启轨道动画），中低端机上就是整块文字在抖、
+      // 顺带掉帧。聚焦进度现在只影响 setContentPresentationScale，不再需要重建几何。
       signature = signature * 31L + (long)this.visualSourceIndex + 3L;
       signature = signature * 31L + (this.progressScrubbingActive ? 1L : 0L);
-      signature = signature * 31L + (long)Math.round(this.passedRevealProgress * 1000.0F);
-      signature = signature * 31L + (long)this.sourceAlphaTransitionFrom + 3L;
-      signature = signature * 31L + (long)this.sourceAlphaTransitionTo + 3L;
-      signature = signature * 31L + (long)Math.round(this.clampAlpha(this.sourceAlphaTransitionProgress) * 1000.0F);
       signature = signature * 31L + (long)this.resolveSettledSourceIndex() + 3L;
       signature = signature * 31L + this.buildPrepRevealGeometrySignature(this.resolveRenderPositionMs());
       return signature;
    }
 
    private long buildPrepRevealGeometrySignature(long renderPositionMs) {
-      long signature = 0L;
-
-      for(int i = 0; i < this.prepSourceGroups.size(); ++i) {
-         SourceGroup group = (SourceGroup)this.prepSourceGroups.get(i);
-         signature = signature * 31L + (long)Math.round(this.resolveStablePrepRevealProgress(group, renderPositionMs) * 1000.0F);
-      }
-
-      return signature;
+      // 预排展开进度已经不进几何（行高恒定，展开只走 alpha），所以它对几何签名贡献恒为 0。
+      // 以前这里把进度按千分位塞进签名，倒计时那几秒里签名每帧都变，于是每帧重新 measure
+      // 全部行——这才是"下一句接上时整块抖"的持续来源。
+      return 0L;
    }
 
    private int makeRowWidthMeasureSpec(int logicalWidthPx) {
@@ -6177,11 +6300,10 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
       // Rainbow lyrics replace the dimmed translation with the same full-strength colours as the
       // main line, otherwise the translated text looks white and never follows the hue changes.
       float translationAlpha = rainbowOn ? 1.0F : TRANSLATION_ALPHA;
-      int baseTextColor = this.monetBaseTextColor();
-      int activeMainColor = this.withColorAlpha(baseTextColor, 1.0F);
-      int activeTranslationColor = this.withColorAlpha(baseTextColor, translationAlpha);
-      int inactiveMainColor = this.withColorAlpha(baseTextColor, 1.0F);
-      int inactiveTranslationColor = this.withColorAlpha(baseTextColor, translationAlpha);
+      int activeMainColor = this.withColorAlpha(this.activeTextColor, 1.0F);
+      int activeTranslationColor = this.withColorAlpha(this.activeTextColor, translationAlpha);
+      int inactiveMainColor = this.withColorAlpha(this.pendingBaseColor(), 1.0F);
+      int inactiveTranslationColor = this.withColorAlpha(this.pendingBaseColor(), translationAlpha);
       boolean useHdrHighlight = this.shouldUseHdrHighlightColors();
       boolean allowBlur = !this.disableBlurForCurrentContent && this.lyricsDepthBlurEnabled && !this.forceDisableRowBlur && !this.manualScrollNoBlur && !this.progressScrubbingActive;
       long renderPositionMs = this.resolveRenderPositionMs();
@@ -6192,6 +6314,7 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
          boolean active = holder.sourceIndex == this.visualSourceIndex;
          float hdrProgress = useHdrHighlight ? this.resolveSourceHdrHighlightProgress(holder.sourceIndex) : 0.0F;
          float blurRadiusPx = this.resolveRowBlurRadiusPx(holder, allowBlur, collapsedSpan);
+         boolean sung = holder.sourceIndex <= this.visualSourceIndex;
          // Waiting lines after the one being sung use the opposite of the active line's
          // unscanned suffix colour: white on the dark stage, sky-blue on the light paper.
          boolean waitingRow = rainbowOn && holder.sourceIndex > this.visualSourceIndex;
@@ -6205,6 +6328,7 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
          boolean rainbowRow = rainbowOn && (this.usesFixedCenterRainbowRail()
                ? (active || holder.sourceIndex <= this.visualSourceIndex)
                : (active || trailingRainbow));
+         boolean hdrOn = useHdrHighlight && hdrProgress > 0.001F && !this.duoToneLyrics;
          if (holder.translation) {
             // The active translation follows the main line's hue: one shared hue per line in
             // line mode, and the same per-character hues as the main lyric in per-char mode.
@@ -6233,19 +6357,29 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
             }
             holder.row.setRowRainbow(rainbowStart >= 0 ? this.monetRainbowPalette : null, rainbowStart,
                   this.monetRainbowPerChar, rainbowPaletteIndices);
-            int translationColor = waitingRow
-                  ? this.withColorAlpha(this.monetRainbowWaitingRowColor(), translationAlpha)
-                  : (active ? activeTranslationColor : inactiveTranslationColor);
+            int translationColor;
+            if (rainbowOn) {
+               translationColor = waitingRow
+                     ? this.withColorAlpha(this.monetRainbowWaitingRowColor(), translationAlpha)
+                     : this.withColorAlpha(MONET_RAINBOW_FINISHED_COLOR, translationAlpha);
+            } else {
+               translationColor = sung ? activeTranslationColor : inactiveTranslationColor;
+            }
             long activeTranslationHdrColor = useHdrHighlight ? this.hdrHighlightTextColor(translationAlpha, hdrProgress, this.hdrWhiteRatio) : 0L;
-            holder.row.setRowVisualState(active, translationColor, translationColor, activeTranslationHdrColor, useHdrHighlight && hdrProgress > 0.001F, blurRadiusPx);
+            holder.row.setRowVisualState(active, translationColor, translationColor, activeTranslationHdrColor, hdrOn, blurRadiusPx);
          } else {
             // Active, trailing and — in the fixed-centre rail — finished lines carry rainbow
             // hues; waiting lines use the plain waiting ink instead of full-colour lyrics.
             int rainbowStart = rainbowRow ? this.monetRowRainbowStart(holder.sourceIndex, holder.lineCodePointStart, false) : -1;
             holder.row.setRowRainbow(rainbowStart >= 0 ? this.monetRainbowPalette : null, rainbowStart, this.monetRainbowPerChar);
-            int rowMainColor = waitingRow ? this.monetRainbowWaitingRowColor() : (active ? activeMainColor : inactiveMainColor);
+            int rowMainColor;
+            if (rainbowOn) {
+               rowMainColor = waitingRow ? this.monetRainbowWaitingRowColor() : MONET_RAINBOW_FINISHED_COLOR;
+            } else {
+               rowMainColor = sung ? activeMainColor : inactiveMainColor;
+            }
             long activeMainHdrColor = useHdrHighlight ? this.hdrHighlightTextColor(1.0F, hdrProgress, this.hdrWhiteRatio) : 0L;
-            holder.row.setRowVisualState(active, rowMainColor, rowMainColor, activeMainHdrColor, useHdrHighlight && hdrProgress > 0.001F, blurRadiusPx);
+            holder.row.setRowVisualState(active, rowMainColor, rowMainColor, activeMainHdrColor, hdrOn, blurRadiusPx);
          }
       }
 
@@ -6260,6 +6394,9 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
       } else {
          this.applyFocusDrivenGeometry(false, -1, false);
       }
+      // 聚焦放大已经和几何解耦（几何恒定），所以这里必须每帧单独把 transform 缩放推下去，
+      // 否则 4% 的放大只会在几何重建的那一帧跳一次。
+      this.refreshRowContentPresentationScale();
       CollapsedKaraokeSpan collapsedSpan = this.resolveCollapsedKaraokeSpan(renderPositionMs);
       if (this.shouldRefreshRowBlurStateOnFrame(collapsedSpan)) {
          this.refreshRowBlurState(collapsedSpan);
@@ -6283,6 +6420,9 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
    private void refreshRowBaseState(@NonNull RowHolder holder, int holderIndex, long renderPositionMs, @Nullable CollapsedKaraokeSpan collapsedSpan) {
       float sourceAlpha = this.resolveSourceAlpha(holder.sourceIndex, renderPositionMs, collapsedSpan);
       if (holder.prepCountdown && !holder.translation) {
+         // 预排行的登场由"行高从 0 长出来"改成"淡入"：行高几何必须恒定，否则展开过程
+         // 每帧取整都会把下面每一句推 1px，整块文字就被推得抖。
+         sourceAlpha *= this.resolvePrepRevealProgress(holder.sourceIndex, holder.prepTargetTimeMs, renderPositionMs);
          sourceAlpha *= this.resolvePrepRowVisibilityAlpha(holder.sourceIndex, holder.prepTargetTimeMs, renderPositionMs);
       }
 
@@ -6327,15 +6467,25 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
          this.refreshRowBaseState(holder, this.rowHolders.indexOf(holder), renderPositionMs, this.resolveCollapsedKaraokeSpan(renderPositionMs));
       }
 
-      float rowAlpha = holder.baseAlphaWithoutEdgeFade * this.resolveRowEdgeFadeAlpha(holder);
-      if (!(rowAlpha > ROW_RENDER_ALPHA_EPSILON)) {
+      // 边缘渐隐的 alpha 在滚动时是连续变化的，每帧都会变一点点。逐帧 setAlpha 会让整行
+      // （带模糊的还要重做一次模糊）每帧重新合成一次，老机型在这里掉帧。量化到 1/32 台阶：
+      // 几十像素高的渐隐区里，1/32 的 alpha 差肉眼看不出来，但合成次数少掉一个数量级。
+      float rowAlpha = Math.round(holder.baseAlphaWithoutEdgeFade * this.resolveRowEdgeFadeAlpha(holder) * 32.0F) / 32.0F;
+      // 可见性带迟滞：熄灭按 0.003，重新亮起要过 0.02。否则一行正好卡在视口边界时，
+      // alpha 在阈值上下抖，每帧 INVISIBLE↔VISIBLE 切换一次，每次切换都要整块 requestLayout。
+      float visibilityEpsilon = holder.rowVisibleHysteresis
+            ? ROW_RENDER_ALPHA_EPSILON
+            : ROW_RENDER_VISIBILITY_ENTER_ALPHA;
+      if (!(rowAlpha > visibilityEpsilon)) {
          if (holder.row.getVisibility() != INVISIBLE) {
             holder.row.setVisibility(INVISIBLE);
+            holder.rowVisibleHysteresis = false;
          }
 
          return;
       }
 
+      holder.rowVisibleHysteresis = true;
       if (holder.row.getVisibility() != VISIBLE) {
          holder.row.setVisibility(VISIBLE);
       }
@@ -6405,14 +6555,31 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
       return rowBottom >= (float)viewportTop - extraPx && rowTop <= (float)viewportBottom + extraPx;
    }
 
+   /** 滚动/换行过渡期间模糊被冻结，需要在过渡结束后补刷一次。 */
+   private boolean rowBlurRefreshPending;
+
    private boolean shouldRefreshRowBlurStateOnFrame(@Nullable CollapsedKaraokeSpan collapsedSpan) {
       if (!this.disableBlurForCurrentContent && this.lyricsDepthBlurEnabled && !this.forceDisableRowBlur && !this.progressScrubbingActive && !this.manualScrollNoBlur) {
-         if (collapsedSpan != null || this.sourceAlphaTransitionActive || this.trackAnimator != null && this.trackAnimator.isRunning()) {
+         // 滚动动画/换行过渡期间不再逐帧刷模糊。老机型上每刷一次就要给行重新挂 RenderEffect
+         // 或重设 BlurMaskFilter，并按新半径把整行重新栅格化一遍——920ms 的滚动里每帧都做，
+         // 帧预算就在这里耗光，画面看起来就是抖。过渡期间冻结，结束时补一次。
+         boolean transitioning = this.sourceAlphaTransitionActive
+               || (this.trackAnimator != null && this.trackAnimator.isRunning());
+         if (transitioning) {
+            this.rowBlurRefreshPending = true;
+            return false;
+         }
+         if (this.rowBlurRefreshPending) {
+            this.rowBlurRefreshPending = false;
+            return true;
+         }
+         if (collapsedSpan != null) {
             return true;
          } else {
             return this.translationToggleAnimator != null;
          }
       } else {
+         this.rowBlurRefreshPending = false;
          return false;
       }
    }
@@ -6515,37 +6682,31 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
                float hdrProgress = useHdrHighlight ? this.resolveSourceHdrHighlightProgress(sourceIndex) : 0.0F;
                boolean useSourceHdrHighlight = useHdrHighlight && hdrProgress > 0.001F;
                if (mainTimeline != null) {
-                  int baseText = this.monetBaseTextColor();
-                  int activeColor;
-                  int pendingColor;
                   if (this.monetRainbowEnabled) {
-                     // Rainbow: unscanned text keeps one plain waiting colour (black in light
-                     // mode, sky-blue on dark) until the scan arrives; no per-character tint.
-                     activeColor = MONET_RAINBOW_FINISHED_COLOR;
-                     pendingColor = this.monetRainbowActiveWaitingColor();
+                     // Rainbow: unscanned text keeps one plain waiting colour (pure white),
+                     // while scanned text takes the palette hue in applyKaraokeTimelineToRows.
+                     int activeColor = MONET_RAINBOW_FINISHED_COLOR;
+                     int pendingColor = this.monetRainbowActiveWaitingColor();
+                     this.applyKaraokeTimelineToRows(group.firstMainRowIndex, group.mainRowCount, false, mainTimeline, highlightPositionMs, liftPositionMs, activeColor, pendingColor, useSourceHdrHighlight, this.hdrHighlightTextColor(1.0F, hdrProgress, this.hdrWhiteRatio), this.hdrHighlightTextColor(MONET_RAINBOW_STANDBY_ALPHA, hdrProgress, 1.0F));
                   } else {
-                     activeColor = this.withColorAlpha(baseText, 1.0F);
-                     pendingColor = this.withColorAlpha(baseText, KARAOKE_STANDBY_ALPHA);
+                     int activeColor = this.withColorAlpha(this.activeTextColor, 1.0F);
+                     int pendingColor = this.withColorAlpha(this.pendingBaseColor(), this.karaokeStandbyAlpha);
+                     this.applyKaraokeTimelineToRows(group.firstMainRowIndex, group.mainRowCount, false, mainTimeline, highlightPositionMs, liftPositionMs, activeColor, pendingColor, useSourceHdrHighlight, this.hdrHighlightTextColor(1.0F, hdrProgress, this.hdrWhiteRatio), this.hdrHighlightTextColor(this.karaokeStandbyAlpha, hdrProgress, 1.0F));
                   }
-                  this.applyKaraokeTimelineToRows(group.firstMainRowIndex, group.mainRowCount, false, mainTimeline, highlightPositionMs, liftPositionMs, activeColor, pendingColor, useSourceHdrHighlight, this.hdrHighlightTextColor(1.0F, hdrProgress, this.hdrWhiteRatio), this.hdrHighlightTextColor(KARAOKE_STANDBY_ALPHA, hdrProgress, 1.0F));
                }
 
                if (this.translationVisible && translationTimeline != null && group.firstTranslationRowIndex >= 0 && group.translationRowCount > 0) {
-                  int baseText = this.monetBaseTextColor();
-                  float translationAlpha = this.monetRainbowEnabled ? 1.0F : TRANSLATION_ALPHA;
-                  int activeColor;
-                  int pendingColor;
-                  float pendingTranslationAlpha;
                   if (this.monetRainbowEnabled) {
-                     activeColor = this.withColorAlpha(MONET_RAINBOW_FINISHED_COLOR, translationAlpha);
-                     pendingColor = this.withColorAlpha(this.monetRainbowActiveWaitingColor(), translationAlpha);
-                     pendingTranslationAlpha = translationAlpha;
+                     int activeColor = this.withColorAlpha(MONET_RAINBOW_FINISHED_COLOR, 1.0F);
+                     int pendingColor = this.withColorAlpha(this.monetRainbowActiveWaitingColor(), 1.0F);
+                     this.applyKaraokeTimelineToRows(group.firstTranslationRowIndex, group.translationRowCount, true, translationTimeline, highlightPositionMs, liftPositionMs, activeColor, pendingColor, useSourceHdrHighlight, this.hdrHighlightTextColor(1.0F, hdrProgress, this.hdrWhiteRatio), this.hdrHighlightTextColor(1.0F, hdrProgress, 1.0F));
                   } else {
-                     pendingTranslationAlpha = KARAOKE_STANDBY_ALPHA * translationAlpha;
-                     activeColor = this.withColorAlpha(baseText, translationAlpha);
-                     pendingColor = this.withColorAlpha(baseText, pendingTranslationAlpha);
+                     float translationAlpha = TRANSLATION_ALPHA;
+                     float pendingTranslationAlpha = this.karaokeStandbyAlpha * translationAlpha;
+                     int activeColor = this.withColorAlpha(this.activeTextColor, translationAlpha);
+                     int pendingColor = this.withColorAlpha(this.pendingBaseColor(), pendingTranslationAlpha);
+                     this.applyKaraokeTimelineToRows(group.firstTranslationRowIndex, group.translationRowCount, true, translationTimeline, highlightPositionMs, liftPositionMs, activeColor, pendingColor, useSourceHdrHighlight, this.hdrHighlightTextColor(translationAlpha, hdrProgress, this.hdrWhiteRatio), this.hdrHighlightTextColor(pendingTranslationAlpha, hdrProgress, 1.0F));
                   }
-                  this.applyKaraokeTimelineToRows(group.firstTranslationRowIndex, group.translationRowCount, true, translationTimeline, highlightPositionMs, liftPositionMs, activeColor, pendingColor, useSourceHdrHighlight, this.hdrHighlightTextColor(translationAlpha, hdrProgress, this.hdrWhiteRatio), this.hdrHighlightTextColor(pendingTranslationAlpha, hdrProgress, 1.0F));
                }
 
             }
@@ -6648,7 +6809,7 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
          fadeStartMs = Math.max(previousTimeMs, fadeStartMs);
       }
 
-      float standbyAlpha = this.monetRainbowEnabled ? MONET_RAINBOW_STANDBY_ALPHA : KARAOKE_STANDBY_ALPHA;
+      float standbyAlpha = this.monetRainbowEnabled ? MONET_RAINBOW_STANDBY_ALPHA : this.karaokeStandbyAlpha;
       if (renderPositionMs <= fadeStartMs) {
          return standbyAlpha;
       }
@@ -6786,7 +6947,7 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
    }
 
    private float resolveStandbySourceAlpha(int sourceIndex) {
-      float standbyAlpha = this.monetRainbowEnabled ? MONET_RAINBOW_STANDBY_ALPHA : KARAOKE_STANDBY_ALPHA;
+      float standbyAlpha = this.monetRainbowEnabled ? MONET_RAINBOW_STANDBY_ALPHA : this.karaokeStandbyAlpha;
       float base = this.isKaraokeSource(sourceIndex) ? standbyAlpha : NON_TARGET_ALPHA;
       return base * this.resolveDistanceAlphaFactor(sourceIndex);
    }
@@ -7331,6 +7492,10 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
             float baseTrackY = (Float)a.getAnimatedValue();
             float progress = a.getAnimatedFraction();
             float currentTrackY = this.resolveTrackTranslationYWithGeometryCompensation(baseTrackY, fromSourceIndex, fromSourceTopAtStart, targetSourceIndex, targetSourceTopAtStart, progress);
+            // 句间过渡这 920ms 里，补偿后的轨道位置是小数。逐帧用小数 translationY 画文字，
+            // 每个字形的次像素定位都要重算一遍笔画灰度，60Hz 低端机上看起来就是整块歌词在颤，
+            // 正好是“这一句唱完、下一句接上”的那一下。落笔一律对齐整像素，缓动仍按浮点算。
+            currentTrackY = Math.round(currentTrackY);
             this.trackContainer.setTranslationY(currentTrackY);
             this.updateTrackScrollMotionSample(currentTrackY);
             this.updateSourceAlphaTransitionProgress(alphaStartProgress + (1.0F - alphaStartProgress) * progress);
@@ -7635,7 +7800,10 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
    /** The rows' places and lines, as laid out now. */
    private void syncLagChainRows() {
       int count = this.rowHolders.size();
-      if (this.lagChainTops.length < count) {
+      // 行数变少时，原来只在“变多”才重建，于是短数组比 count 长的状态会一直存在，
+      // 下面那两句 copyOf 就变成每帧各分配一个数组（60Hz 下每秒 120 个），低端机直接
+      // 在 GC 上抖帧。这里改成只要长度不等就重建到精确大小，稳态零分配。
+      if (this.lagChainTops.length != count) {
          this.lagChainTops = new float[count];
          this.lagChainSources = new int[count];
       }
@@ -7644,9 +7812,7 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
          this.lagChainTops[i] = (float)holder.top;
          this.lagChainSources[i] = holder.sourceIndex;
       }
-      float[] tops = count == this.lagChainTops.length ? this.lagChainTops : java.util.Arrays.copyOf(this.lagChainTops, count);
-      int[] sources = count == this.lagChainSources.length ? this.lagChainSources : java.util.Arrays.copyOf(this.lagChainSources, count);
-      this.lagChain.setRows(tops, sources, count, (float)this.rowHeightPx);
+      this.lagChain.setRows(this.lagChainTops, this.lagChainSources, count, (float)this.rowHeightPx);
    }
 
    /** One step of the chain, with the track where it will be drawn this frame. */
@@ -7664,7 +7830,9 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
       boolean resting = this.lagChain.step(dt, this.trackContainer.getTranslationY());
       for (int i = 0; i < this.rowHolders.size(); ++i) {
          RowHolder holder = (RowHolder)this.rowHolders.get(i);
-         float offset = this.lagChain.offset(i);
+         // 行滞后位移同样要落在整像素上：小数 offset 会让这一行文字每帧重新做一次次像素
+         // 定位，配合轨道的整像素对齐才是"文字不颤"。0.05px 的差异肉眼无感。
+         float offset = Math.round(this.lagChain.offset(i));
          if (Math.abs(holder.row.getTranslationY() - offset) > 0.05F || (offset == 0.0F && holder.row.getTranslationY() != 0.0F)) {
             holder.row.setTranslationY(offset);
             this.refreshRowEdgeFadeState(holder);
@@ -7704,7 +7872,16 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
       return sourceIndex >= 0 && sourceIndex < this.sourceGroups.size() ? ((SourceGroup)this.sourceGroups.get(sourceIndex)).topYInTrack : Float.NaN;
    }
 
+   /**
+    * 文字轨道位移一律对齐到整像素。逐帧用小数 translationY 画文字时，字形的次像素定位每帧
+    * 都会微调一次笔画灰度，LCD 屏上看起来就是整块歌词在"颤"——vivo Y35+ 这类 720p 机最明显。
+    * 舍入只发生在落笔这一刻，缓动曲线本身仍按浮点算。
+    */
    private float resolveTrackTranslationY(int sourceIndex) {
+      return Math.round(this.resolveTrackTranslationYExact(sourceIndex));
+   }
+
+   private float resolveTrackTranslationYExact(int sourceIndex) {
       if (sourceIndex < 0 && !this.timedLines.isEmpty() && !this.sourceGroups.isEmpty()) {
          // Before the first line is sung it already waits where the sung line sits. Resting the
          // track at the top instead left the first line far below (past the top spacer), so the
@@ -7812,30 +7989,51 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
       if (innerHeight <= 0) {
          return 0.0F;
       } else if (contentHeight <= (float)innerHeight) {
-         return ((float)innerHeight - contentHeight) * 0.5F;
+         return Math.round(((float)innerHeight - contentHeight) * 0.5F);
       } else {
          float minY = this.resolveScrollableMinY(innerHeight, contentHeight);
          float maxY = this.resolveScrollableMaxY(innerHeight);
          if (value < minY) {
-            return minY;
+            return Math.round(minY);
          } else {
-            return value > maxY ? maxY : value;
+            return Math.round(value > maxY ? maxY : value);
          }
       }
    }
 
    private long resolveRenderPositionMs() {
+      // 只有真正在歌词帧回调里（timedLyricsFrameDispatching）才用本帧统一的帧时间戳；
+      // 其余时刻一律按现在取。上一版这里只看 frameRenderPositionMs 有没有被写过，于是
+      // postDelayed 空闲唤醒、seek、布局这些非帧路径会读到上一次帧留下的旧毫秒——位置
+      // 永远停在那一毫秒，判定不出“已经唱到下一句”，整页歌词就此不再跳转。
+      return this.timedLyricsFrameDispatching && this.frameRenderPositionMs != Long.MIN_VALUE
+            ? this.frameRenderPositionMs
+            : this.resolveRenderPositionMsLive();
+   }
+
+   private long resolveRenderPositionMsLive() {
       return this.resolveRenderPositionMs(SystemClock.uptimeMillis());
    }
 
    private long resolveRenderPositionMs(long nowMs) {
       if (!this.tickerEnabled && !this.compactPlaybackClockEnabled) {
+         this.lastVisualPositionMs = this.reportedPlaybackPositionMs;
          return this.reportedPlaybackPositionMs;
       } else if (!this.playbackRunning) {
+         this.lastVisualPositionMs = this.reportedPlaybackPositionMs;
          return this.reportedPlaybackPositionMs;
       } else {
          long dt = Math.max(0L, nowMs - this.reportedUptimeMs);
-         return this.reportedPlaybackPositionMs + Math.round((float)dt * this.reportedPlaybackSpeed);
+         long value = this.reportedPlaybackPositionMs + Math.round((float)dt * this.reportedPlaybackSpeed);
+         // 播放中视觉时间只许前进。位置每 250ms 才校正一次，校正方向可能往回十几毫秒；只要
+         // 采样点倒退，"position >= 边界"这类判断（换行提前量、折叠跳行、逐字高亮）就会在
+         // 边界上反复翻转，整块歌词被反反复复地重排+重启动画，看上去就是抖。真正的 seek
+         // 由 positionDiscontinuity() 把这里的记忆清掉。
+         if (this.lastVisualPositionMs != Long.MIN_VALUE && value < this.lastVisualPositionMs) {
+            value = this.lastVisualPositionMs;
+         }
+         this.lastVisualPositionMs = value;
+         return value;
       }
    }
 
@@ -8196,6 +8394,8 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
       float baseAlphaWithoutEdgeFade = 1.0F;
       /** Skipped by refreshRowAlphaState while away from the viewport. */
       boolean baseStateStale;
+      /** 上一次这一行是可见的（迟滞用）：亮起门槛比熄灭门槛高。 */
+      boolean rowVisibleHysteresis;
       final boolean translation;
       final boolean prepCountdown;
       final long prepTargetTimeMs;
@@ -8369,6 +8569,7 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
       private final LyricGlyphRun.Paints glyphPaints = new LyricGlyphRun.Paints();
       /** Runs placed by the last child layout; any past the row's right edge are not drawn. */
       private int laidOutGlyphCount = 0;
+
       @NonNull
       private String currentRowText = "";
       @NonNull
@@ -8578,13 +8779,16 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
       }
 
       void setPresentationTransform(float offsetY, float alpha) {
-         if (Math.abs(this.presentationOffsetY - offsetY) < 0.01F && Math.abs(this.presentationAlpha - alpha) < 0.001F) {
+         // 入场级联的位移也落在整像素上：位移动画本身是连续的，但每一帧的字形位置如果不是整数，
+         // 字形就要重新做一次次像素定位，进播放页的那半秒里整块歌词会"颤"。
+         float pixelOffsetY = Math.round(offsetY);
+         if (Math.abs(this.presentationOffsetY - pixelOffsetY) < 0.01F && Math.abs(this.presentationAlpha - alpha) < 0.001F) {
             return;
          }
 
-         this.presentationOffsetY = offsetY;
+         this.presentationOffsetY = pixelOffsetY;
          this.presentationAlpha = alpha;
-         this.applyRenderTranslation(this.layoutTranslationY + offsetY);
+         this.applyRenderTranslation(this.layoutTranslationY + pixelOffsetY);
          super.setAlpha(this.layoutAlpha * alpha);
       }
 
@@ -8599,6 +8803,10 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
                this.ensureGlyphViewsForCurrentRow();
             } else {
                this.resetGlyphTransforms();
+               // 关掉预排三点必须把字重也换回来：开启时 applyGlyphWeightMode 把每个字形都设成了
+               // 点形态的细字重，这里以前只在"非字形模式"才间接恢复，字形模式下这行字会一直
+               // 偏细，看起来像整行糊了一层。
+               this.applyGlyphWeightMode();
                if (!this.usingGlyphViews && this.visibleCharCount > 0) {
                   this.ensureGlyphViewsForCurrentRow();
                }
@@ -8695,7 +8903,11 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
 
       void setContentPresentationScale(float scale) {
          float safeScale = Math.max(PASSED_SOURCE_MIN_SCALE, scale);
-         if (!(Math.abs(this.contentPresentationScale - safeScale) < 0.001F)) {
+         // 0.5% 一档。4% 的聚焦放大原先是 0.1% 就更新一次，换行的几百毫秒里等于每一帧都：
+         // 标脏布局 → 重新 layout 这一行所有字形子 view → invalidate 整行。每一帧的缩放还都
+         // 不一样，字形于是每帧重新采样一次——看上去就是整块文字在抖。按 0.5% 台阶走，同样
+         // 的放大只有八档，肉眼看是连续的。
+         if (!(Math.abs(this.contentPresentationScale - safeScale) < 0.005F)) {
             this.contentPresentationScale = safeScale;
             this.markChildLayoutDirty();
             if (!this.usingGlyphViews) {
@@ -9191,8 +9403,9 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
       }
 
       void setRowVisualState(boolean active, int activeColor, int inactiveColor, long activeHdrColor, boolean useActiveHdrColor, float blurRadiusPx) {
+         boolean keepKaraoke = active && this.karaokeMode && this.usingGlyphViews;
          int color = active ? activeColor : inactiveColor;
-         if (!this.karaokeMode && this.hasLastPlainVisualState
+         if (!keepKaraoke && !this.karaokeMode && this.hasLastPlainVisualState
                && this.lastPlainVisualActive == active
                && this.lastPlainVisualColor == color
                && this.lastPlainVisualUseHdr == useActiveHdrColor
@@ -9202,9 +9415,11 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
             this.currentBlurRadiusPx = blurRadiusPx;
             return;
          }
-         this.karaokeMode = false;
-         this.lastKaraokeTimeline = null;
-         this.lastKaraokeUseHdrHighlight = false;
+         if (!keepKaraoke) {
+            this.karaokeMode = false;
+            this.lastKaraokeTimeline = null;
+            this.lastKaraokeUseHdrHighlight = false;
+         }
          this.currentSolidColor = color;
          this.hasLastPlainVisualState = true;
          this.lastPlainVisualActive = active;
@@ -9218,6 +9433,11 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
          this.currentBlurRadiusPx = blurRadiusPx;
          if (!this.usingGlyphViews && this.visibleCharCount > 0) {
             this.ensureGlyphViewsForCurrentRow();
+         }
+
+         if (keepKaraoke) {
+            this.syncUniformBlurState();
+            return;
          }
 
          if (!this.usingGlyphViews) {
@@ -9492,11 +9712,14 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
       private void applyKaraokeLetterLifts(@NonNull LyricGlyphRun glyph, int glyphIndex, int runStart, long positionMs) {
          int letters = glyph.getLetterCount();
          if (letters < 2 || glyphIndex < 0 || glyphIndex >= this.glyphLiftStartTimeMs.length) {
+            // 这个字没有逐字抬升的资格：必须显式收掉上一次的抬升，否则它会带着旧高度留在屏幕上。
+            glyph.clearLetterPresentationTranslationY();
             return;
          }
 
          long runStartMs = this.glyphLiftStartTimeMs[glyphIndex];
          if (runStartMs == Long.MAX_VALUE) {
+            glyph.clearLetterPresentationTranslationY();
             return;
          }
 
@@ -10140,6 +10363,7 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
       }
 
       private void applySolidVisualState() {
+         // 整行绘制时按这句第一个字定色相，彩虹歌词至少逐句不同色。
          if (this.currentUseHdrColor) {
             this.rowTextView.setTextColorLong(this.currentHdrColor);
          } else {
@@ -10157,9 +10381,13 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
             this.rowTextView.setBlurRadiusPx(this.currentBlurRadiusPx);
             this.rowTextView.setPresentationBlurRadiusPx(0.0F);
          } else {
+            // 预排三点那一行用不了整行 RenderEffect（会盖掉三点），只能退回逐字 BlurMaskFilter：
+            // 一行两百个字形各做一次软件模糊，低端机在这里掉帧。预排行本来就在远处、本来就暗，
+            // 直接不模糊——既省掉每帧几十毫秒的软件模糊，也看不出差别。
+            float blurRadiusPx = this.prepDotsMode ? 0.0F : this.currentBlurRadiusPx;
             boolean useRowRenderEffectBlur = this.shouldUseRowRenderEffectBlur();
-            this.applyUniformGlyphSoftwareBlurRadius(useRowRenderEffectBlur ? 0.0F : this.currentBlurRadiusPx);
-            this.applyRowRenderEffectBlur(useRowRenderEffectBlur ? this.currentBlurRadiusPx : 0.0F);
+            this.applyUniformGlyphSoftwareBlurRadius(useRowRenderEffectBlur ? 0.0F : blurRadiusPx);
+            this.applyRowRenderEffectBlur(useRowRenderEffectBlur ? blurRadiusPx : 0.0F);
          }
       }
 
@@ -10337,6 +10565,7 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
    public interface OnLyricSeekListener {
       void onLyricSeekRequested(long var1);
    }
+
 
    public interface OnRowsReadyListener {
       void onRowsReady();

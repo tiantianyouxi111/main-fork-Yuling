@@ -2,7 +2,13 @@
   "name": "yuling-candy-engine",
   "private": true,
   "type": "module",
-  "scripts": { "build": "vite build" },
-  "dependencies": { "three": "0.180.0" },
-  "devDependencies": { "vite": "^5.4.0" }
+  "scripts": {
+    "build": "vite build"
+  },
+  "dependencies": {
+    "three": "0.180.0"
+  },
+  "devDependencies": {
+    "vite": "^6.4.6"
+  }
 }

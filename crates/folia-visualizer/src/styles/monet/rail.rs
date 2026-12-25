@@ -28,6 +28,9 @@ const SCROLL_STEP: f32 = 72.0;
 const WHEEL_NOTCH: f32 = 100.0;
 const ACTIVE_ROWS: usize = 14;
 const INACTIVE_ROWS: usize = 2;
+/// 排好版的行缓存条数。一屏 5 行 + 转场两层窗口 + 手动滚动 9 行，32 条太紧，
+/// 挤掉后在绘制线程重新排版就是掉帧。
+const MEASURED_CACHE: usize = 96;
 const TRACK_ROWS: usize = 2;
 /// How much of a word's em box its glyphs cover: a text-shadow halo is about this dense next to the word, which the
 /// soft box under it stands in for.
@@ -164,7 +167,9 @@ struct Scroll {
 #[derive(Default)]
 pub struct Rail {
     measured: Vec<(u64, Arc<Measured>)>,
-    events: (usize, usize, Vec<f64>),
+    /// 事件表的指纹（歌词身份 + 时间）与排序后的事件时刻。时间被原地改过就必须重建，
+    /// 否则转场在错误的时刻触发、或者干脆不触发（那一帧就是硬切）。
+    events: (u64, Vec<f64>),
     history: Option<(u64, Vec<Visual>, Vec<Visual>)>,
     presented: Vec<Visual>,
     changes: Vec<(usize, Option<f64>)>,
@@ -187,6 +192,8 @@ pub(super) struct Ctx<'a> {
     pub(super) inactive_scale: f32,
     pub(super) width: f32,
     pub(super) height: f32,
+    /// 有自定义背景时，纸色阴影会在照片上变成下坠的模糊鬼影，必须关掉。
+    pub(super) backdrop: bool,
 }
 
 impl<'a> Ctx<'a> {
@@ -205,6 +212,7 @@ impl<'a> Ctx<'a> {
             inactive_scale: (layout.inactive_px / layout.lyric_px.max(1.0)).clamp(0.72, 0.92),
             width: (layout.rail.width.round() - layout.glow * 2.0 - 8.0).max(0.0),
             height: layout.rail.height.round(),
+            backdrop: scene.backdrop_image.is_some(),
         }
     }
 }
@@ -217,6 +225,14 @@ fn line_status(line: &Line, index: usize, active: Option<usize>, time: f64) -> S
     } else {
         Status::Waiting
     }
+}
+
+
+/// 色相环取色：每往后一个字错开一格色相；深浅主题各一套亮度，黄绿不会先过曝。
+fn rainbow_ink(index: usize, dark: bool, alpha: f32) -> Color {
+    let hue = (index as f32 * 31.0).rem_euclid(360.0);
+    let (sat, val, target) = if dark { (0.66, 0.98, 205.0) } else { (0.88, 0.98, 112.0) };
+    color(super::spectrum::tone(super::spectrum::hsv(hue, sat, val), target), alpha)
 }
 
 /// `buildMonetVisibleLineEntries` with two lines either side of the active, upcoming or last finished line.
@@ -428,11 +444,16 @@ impl Rail {
     }
     fn measured(&mut self, ctx: &Ctx<'_>, index: usize) -> Arc<Measured> {
         let key = Self::measure_key(ctx, index);
-        if let Some((_, measured)) = self.measured.iter().find(|(held, _)| *held == key) {
-            return measured.clone();
+        if let Some(at) = self.measured.iter().position(|(held, _)| *held == key) {
+            // 命中的行挪到队尾（LRU）：转场会同时要当前窗口和上一层窗口的行，
+            // 用 FIFO 时正好把这一帧还要用到的行挤掉，然后在渲染线程里现场排版。
+            let hit = self.measured.remove(at);
+            let measured = hit.1;
+            self.measured.push((hit.0, measured.clone()));
+            return measured;
         }
         let measured = Arc::new(measure(&ctx.lines[index], ctx));
-        if self.measured.len() >= 32 {
+        while self.measured.len() >= MEASURED_CACHE {
             self.measured.remove(0);
         }
         self.measured.push((key, measured.clone()));
@@ -488,25 +509,25 @@ impl Rail {
 
     /// The latest time before `time` at which the visible window or a line's status changed.
     fn last_change(&mut self, lines: &[Line], time: f64) -> Option<f64> {
-        let key = (lines.as_ptr() as usize, lines.len());
-        if (self.events.0, self.events.1) != key {
+        let key = Self::events_key(lines);
+        if self.events.0 != key {
             let mut events: Vec<f64> = lines
                 .iter()
                 .flat_map(|line| [line.start, line.end.next_up(), RenderHints::of(line).render_end.next_up()])
                 .collect();
             events.sort_by(f64::total_cmp);
             events.dedup();
-            self.events = (key.0, key.1, events);
+            self.events = (key, events);
             self.changes.clear();
             self.history = None;
         }
-        let below = self.events.2.partition_point(|event| *event <= time);
+        let below = self.events.1.partition_point(|event| *event <= time);
         if let Some((_, time)) = self.changes.iter().find(|(end, _)| *end == below) {
             return *time;
         }
         let mut changed = None;
         for i in (0..below).rev() {
-            let at = self.events.2[i];
+            let at = self.events.1[i];
             if auto_entries(lines, at.next_down()) != auto_entries(lines, at) {
                 changed = Some(at);
                 break;
@@ -521,6 +542,23 @@ impl Rail {
         }
         self.changes.push((below, changed));
         changed
+    }
+
+    /// 歌词身份 + 每一行的时间，任何一项变了都要重建事件表：
+    /// 歌词校准、长按对齐、重设 transition 都会原地改写同一段歌词。
+    fn events_key(lines: &[Line]) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        (lines.as_ptr() as usize, lines.len()).hash(&mut hasher);
+        let mut fold = 0u64;
+        for line in lines {
+            fold = fold
+                .rotate_left(3)
+                ^ line.start.to_bits()
+                ^ line.end.to_bits().rotate_left(21)
+                ^ RenderHints::of(line).render_end.to_bits().rotate_left(43);
+        }
+        fold.hash(&mut hasher);
+        hasher.finish()
     }
 
     /// Lines at `time` following the playing position, each mid-way through its spring from the previous window.
@@ -559,6 +597,17 @@ impl Rail {
         }
         let target = target(self);
         let Some(change) = change else { return target };
+        if depth == 0 {
+            // 转场一层套一层（快歌每几百毫秒一行、弹簧还没走完就换行），历史层数用尽时
+            // 以前直接返回理想窗口，位置一帧到位——那就是"蹦"。这里改成从屏幕上当前的
+            // 位置弹簧过去，保证任何情况下都不出现硬切。
+            return if self.presented.is_empty() {
+                target
+            } else {
+                let from = self.presented.clone();
+                follow(&from, target, (time - change).clamp(0.0, 0.25))
+            };
+        }
         let before = self.visuals(ctx, change.next_down(), depth - 1);
         blend(&before, &target, time - change)
     }
@@ -566,7 +615,9 @@ impl Rail {
 
 /// `MONET_SCROLL_TRANSITION` from the previous window into `target`, plus the enter and exit motions.
 fn blend(before: &[Visual], target: &[Visual], elapsed: f64) -> Vec<Visual> {
-    if elapsed >= 2.5 {
+    // 手动滚动的收尾、自动转场以前各用一个截断值（1.4 s / 2.5 s），同一根弹簧两套曲线，
+    // 松手后弹簧没走完就被下一行切走。统一到 SETTLE，弹簧本身 0.6 s 内就停了。
+    if elapsed >= SETTLE.as_secs_f64() {
         return target.to_vec();
     }
     let position = motion::Spring::scroll(elapsed);
@@ -954,7 +1005,7 @@ impl Paint<'_> {
             }
             let ink_row =
                 RowInk { gpu: gpu.as_ref(), pen, measured, span: *row, to_x: &to_x, band, base, word, opacity };
-            if active {
+            if active && !self.ctx.backdrop {
                 let tint = color(theme.background, ink::split_alpha(0.22 * opacity, 13));
                 if let Some(gpu) = &gpu {
                     gpu.ink(band, tint, 17. * scale, 14. * scale);
@@ -998,9 +1049,17 @@ impl Paint<'_> {
 
     /// Colour runs of one row: passed words in the word colour, the rest in the base colour (`MonetTimedTokenSpan`).
     fn segments(&self, ink_row: &RowInk<'_>, status: Status, still: bool) -> Vec<(f32, f32, Color)> {
-        let RowInk { measured, span: row, to_x, band, base, word, .. } = *ink_row;
+        let RowInk { pen, measured, span: row, to_x, band, base, word, .. } = *ink_row;
         let time = self.scene.time;
+        let dark = super::spectrum::dark_background(self.scene.theme.background);
         let mut runs: Vec<(f32, f32, Color)> = Vec::new();
+        // 彩虹歌词：每个字（含空格）沿色相环错开一格，唱到的字用满亮度，没唱到的按原透明度压暗。
+        // 色相的起点要接着这一行之前已经用掉的字数走，否则每个视觉行都从色相 0（红）重新起头，
+        // 一行白唱完下一行又跳回红色，彩虹就是断的。
+        let mut hue_step = pen
+            .content
+            .get(..row.start)
+            .map_or(0, |prefix| prefix.chars().count());
         for token in measured.tokens.iter().filter(|token| token.end > row.start && token.start < row.end) {
             let word = keyword_ink(measured, token, word);
             let tint = match (token.timing, status) {
@@ -1009,6 +1068,24 @@ impl Paint<'_> {
                 (Some((_, end)), Status::Active) if time > end => word,
                 _ => base,
             };
+            if self.ctx.rainbow {
+                let lit = tint.a >= word.a;
+                let from = token.start.max(row.start);
+                let to = token.end.min(row.end);
+                let mut byte = from;
+                while byte < to {
+                    let rel = byte - row.start;
+                    let step = pen.content.get(rel..).and_then(|rest| rest.chars().next()).map_or(1, char::len_utf8);
+                    let next = (byte + step).min(to);
+                    let alpha = if lit { word.a } else { base.a };
+                    let x0 = to_x(byte);
+                    let x1 = to_x(next);
+                    runs.push((x0, x1, rainbow_ink(hue_step, dark, alpha)));
+                    hue_step += 1;
+                    byte = next;
+                }
+                continue;
+            }
             let x0 = to_x(token.start.max(row.start));
             let x1 = to_x(token.end.min(row.end));
             match runs.last_mut() {
