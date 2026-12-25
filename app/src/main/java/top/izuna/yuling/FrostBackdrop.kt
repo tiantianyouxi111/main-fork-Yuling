@@ -60,8 +60,13 @@ internal class FrostBackdrop(val source: GraphicsLayer) {
     private var lastPublishedNanos = 0L
     @Volatile var live = true
     val needed get() = readers > 0
-    var legacyBlur by mutableStateOf<LegacyBlur?>(null)
+    // API 26–30 的两档真实底图：液态玻璃开启时接近清晰（1/2 采样 + 轻雾），
+    // 关闭时才是原版高斯毛玻璃（1/8 采样 + 重模糊）。两者共用同一次页面快照。
+    var legacyLensBlur by mutableStateOf<LegacyBlur?>(null)
         private set
+    var legacyFrostBlur by mutableStateOf<LegacyBlur?>(null)
+        private set
+    val legacyReady get() = legacyLensBlur != null && legacyFrostBlur != null
     private var lastLegacyCaptureNanos = 0L
     private var legacyCaptureBusy = false
     private val captureIntervalNanos = when {
@@ -92,8 +97,10 @@ internal class FrostBackdrop(val source: GraphicsLayer) {
     }
 
     /**
-     * Android 12 以下没有 RenderEffect，用 GraphicsLayer 快照 + 小尺寸 CPU 盒式模糊做真实的毛玻璃底层。
-     * 模糊在 1/8 采样图上完成，再放大回面板区域；比整屏位图模糊便宜得多，也能真正虚化底下的文字。
+     * Android 12 以下没有 RenderEffect，用 GraphicsLayer 页面快照 + CPU 盒式模糊生成两档真实底图：
+     * - 液态玻璃开：1/2 采样、1 轮 radius=1 轻雾，背景文字仍可辨认，靠染色/压暗/镜面高光出玻璃感；
+     * - 液态玻璃关：1/8 采样、3 轮 radius=7 重高斯毛玻璃，挡住背景文字。
+     * 两档共用一次快照，约每 500ms 刷新一次并在 Default 线程计算，避免拖慢老设备主线程。
      */
     suspend fun refreshLegacyBlur() {
         if (Build.VERSION.SDK_INT >= 31) return
@@ -107,23 +114,24 @@ internal class FrostBackdrop(val source: GraphicsLayer) {
             val sw = shot.width
             val sh = shot.height
             if (sw <= 0 || sh <= 0) return
-            val tw = (sw * 0.125f).roundToInt().coerceAtLeast(1)
-            val th = (sh * 0.125f).roundToInt().coerceAtLeast(1)
-            val blurred = withContext(Dispatchers.Default) {
+            val pair = withContext(Dispatchers.Default) {
                 runCatching {
                     val sourceBitmap = shot.asAndroidBitmap()
                     val software = if (sourceBitmap.config == Bitmap.Config.HARDWARE) {
                         sourceBitmap.copy(Bitmap.Config.ARGB_8888, false)
                     } else sourceBitmap
-                    val small = Bitmap.createBitmap(tw, th, Bitmap.Config.ARGB_8888)
-                    val canvas = android.graphics.Canvas(small)
-                    val paint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
-                    canvas.drawBitmap(software, null, android.graphics.Rect(0, 0, tw, th), paint)
-                    if (software !== sourceBitmap) software.recycle()
-                    boxBlur(small, 7)
+                    try {
+                        val lens = scaleBitmap(software, sw, sh, 0.5f).let { boxBlur(it, 1, passes = 1) }
+                        val frost = scaleBitmap(software, sw, sh, 0.125f).let { boxBlur(it, 7, passes = 3) }
+                        lens to frost
+                    } finally {
+                        if (software !== sourceBitmap) software.recycle()
+                        if (!sourceBitmap.isRecycled) sourceBitmap.recycle()
+                    }
                 }.getOrNull()
             } ?: return
-            legacyBlur = LegacyBlur(blurred.asImageBitmap(), sw, sh)
+            legacyLensBlur = LegacyBlur(pair.first.asImageBitmap(), sw, sh)
+            legacyFrostBlur = LegacyBlur(pair.second.asImageBitmap(), sw, sh)
         } finally {
             legacyCaptureBusy = false
         }
@@ -232,13 +240,23 @@ private fun DrawScope.drawLegacyBlur(
     )
 }
 
-private fun boxBlur(src: Bitmap, radius: Int): Bitmap {
+private fun scaleBitmap(src: Bitmap, sw: Int, sh: Int, factor: Float): Bitmap {
+    val tw = (sw * factor).roundToInt().coerceAtLeast(1)
+    val th = (sh * factor).roundToInt().coerceAtLeast(1)
+    val small = Bitmap.createBitmap(tw, th, Bitmap.Config.ARGB_8888)
+    val canvas = android.graphics.Canvas(small)
+    val paint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
+    canvas.drawBitmap(src, null, android.graphics.Rect(0, 0, tw, th), paint)
+    return small
+}
+
+private fun boxBlur(src: Bitmap, radius: Int, passes: Int = 3): Bitmap {
     val w = src.width
     val h = src.height
     val pixels = IntArray(w * h)
     src.getPixels(pixels, 0, w, 0, 0, w, h)
     val temp = IntArray(w * h)
-    repeat(3) {
+    repeat(passes) {
         blurPass(pixels, temp, w, h, radius, horizontal = true)
         blurPass(temp, pixels, w, h, radius, horizontal = false)
     }
@@ -327,7 +345,7 @@ internal fun Modifier.frostedBackdrop(
         LaunchedEffect(backdrop) {
             while (isActive) {
                 if (backdrop.needed) backdrop.refreshLegacyBlur()
-                delay(if (backdrop.legacyBlur == null) 90 else 450)
+                delay(if (backdrop.legacyReady) 450 else 90)
             }
         }
     }
@@ -362,7 +380,8 @@ internal fun Modifier.frostedBackdrop(
         var recordedRevision = Long.MIN_VALUE
         onDrawWithContent {
             val revision = backdrop.revision.longValue
-            val legacy = backdrop.legacyBlur
+            // 液态玻璃开启时只走轻雾，保留底层内容可辨认；关闭时才用重高斯毛玻璃。
+            val legacy = if (lens) backdrop.legacyLensBlur else backdrop.legacyFrostBlur
             if (supported && backdrop.live && backdrop.recorded && !backdrop.source.isReleased && drawContext.canvas.nativeCanvas.isHardwareAccelerated) {
                 if (recordedRevision != revision) {
                     // This offscreen target is only the pill's neighborhood, never the screen.
@@ -382,7 +401,8 @@ internal fun Modifier.frostedBackdrop(
                 drawRect(shade)
                 drawRect(tint)
             } else if (!supported && legacy != null) {
-                // Android 12 以下：真实模糊快照 + 与高版本相同的玻璃染色/压暗，保留液态玻璃的通透感。
+                // Android 12 以下：真实快照 + 与高版本相同的玻璃染色/压暗；开启液态玻璃用轻雾底图，
+                // 关闭时用重模糊底图，不再把开启液态玻璃也糊成一团。
                 drawRect(ground)
                 drawLegacyBlur(legacy, relative, overscan, width, height)
                 drawRect(shade)
