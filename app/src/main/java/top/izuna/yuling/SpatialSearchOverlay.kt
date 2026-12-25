@@ -1,4 +1,4 @@
-// Frosted search sheet for jumping to a spatial card.
+// Frosted search sheet for jumping to a spatial card or playing online search results.
 package top.izuna.yuling
 
 import android.os.Build
@@ -14,11 +14,13 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -45,9 +47,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import top.izuna.yuling.bridge.FoliaBridge
 import top.izuna.yuling.bridge.LibraryTrack
+import top.izuna.yuling.bridge.SearchSnapshot
 import top.izuna.yuling.spatial.SpatialItem
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
+
+private enum class SearchScope { CURRENT, ONLINE }
 
 private data class IndexedSpatialItem(val index: Int, val item: SpatialItem)
 
@@ -100,6 +108,9 @@ internal fun SpatialSearchBubble(
     val colors = MaterialTheme.colorScheme
     val keyboard = LocalSoftwareKeyboardController.current
     var query by remember { mutableStateOf("") }
+    // 空主页（未连接平台）没有可定位的列表，直接落在全网搜索，别让用户先点一下切范围。
+    var scope by remember { mutableStateOf(if (items.isEmpty()) SearchScope.ONLINE else SearchScope.CURRENT) }
+    var onlineSnapshot by remember { mutableStateOf(SearchSnapshot(false, "", "", emptyList(), false, 0)) }
     val context = LocalContext.current
     val app = FoliaApp.from(context)
     app.appearanceVersion
@@ -130,8 +141,21 @@ internal fun SpatialSearchBubble(
             query = ""
             searchHistory = SearchHistory.list(context)
             historyNotice = null
+            // Empty home wall (local library / custom sources) goes straight to online search.
+            scope = if (items.isEmpty()) SearchScope.ONLINE else SearchScope.CURRENT
         } else {
             keyboard?.hide()
+        }
+    }
+
+    LaunchedEffect(open, scope, trimmed) {
+        if (!open || scope != SearchScope.ONLINE || trimmed.isEmpty()) return@LaunchedEffect
+        delay(320)
+        withContext(Dispatchers.IO) { bridge.beginSearch(trimmed, 0) }
+        while (isActive) {
+            onlineSnapshot = withContext(Dispatchers.IO) { bridge.searchSnapshot() }
+            if (!onlineSnapshot.loading) break
+            delay(180)
         }
     }
 
@@ -141,6 +165,7 @@ internal fun SpatialSearchBubble(
             initialOf(item.name)?.let { it to IndexedSpatialItem(index, item) }
         }
     }
+    LaunchedEffect(scope) { if (scope != SearchScope.CURRENT) letter = null }
     val matched = remember(items, trimmed, letter, buckets) {
         if (trimmed.isEmpty()) {
             val pool = if (letter == null) items.take(40).mapIndexed { index, item -> IndexedSpatialItem(index, item) }
@@ -282,7 +307,7 @@ internal fun SpatialSearchBubble(
                     Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                         if (query.isEmpty()) {
                             Text(
-                                "搜索歌曲或歌手",
+                                if (scope == SearchScope.CURRENT) "在「$scopeTitle」中搜索定位" else "全网搜索歌曲或歌手",
                                 color = colors.onSurfaceVariant.copy(alpha = 0.72f),
                                 style = MaterialTheme.typography.bodyMedium,
                                 maxLines = 1,
@@ -298,7 +323,7 @@ internal fun SpatialSearchBubble(
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                             keyboardActions = KeyboardActions(onSearch = {
                                 if (trimmed.isNotEmpty()) saveQuery(trimmed)
-                                if (matched.isNotEmpty()) {
+                                if (scope == SearchScope.CURRENT && matched.isNotEmpty()) {
                                     keyboard?.hide()
                                     onDismiss()
                                     onJumpToIndex(matched.first().index)
@@ -329,6 +354,19 @@ internal fun SpatialSearchBubble(
                 ) {
                     Text("取消", color = colors.primary, style = MaterialTheme.typography.labelLarge)
                 }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ScopeChip(
+                    label = "$scopeTitle (${items.size})",
+                    selected = scope == SearchScope.CURRENT,
+                    onClick = { scope = SearchScope.CURRENT },
+                )
+                ScopeChip(
+                    label = "全网搜索",
+                    selected = scope == SearchScope.ONLINE,
+                    onClick = { scope = SearchScope.ONLINE },
+                )
             }
 
             if (trimmed.isEmpty() && searchHistory.isNotEmpty()) {
@@ -379,12 +417,17 @@ internal fun SpatialSearchBubble(
                                 Modifier.widthIn(max = 168.dp)
                                     .clip(CircleShape)
                                     .background(colors.onSurface.copy(alpha = 0.07f))
-                                    .pointerInput(entry) {
+                                    .pointerInput(entry, scope, items) {
                                         detectTapGestures(
                                             onTap = {
+                                                val localHit = items.any {
+                                                    it.name.contains(entry, ignoreCase = true) ||
+                                                        it.singer.contains(entry, ignoreCase = true)
+                                                }
                                                 query = entry
                                                 searchHistory = SearchHistory.add(context, entry)
                                                 historyNotice = null
+                                                if (scope == SearchScope.CURRENT && !localHit) scope = SearchScope.ONLINE
                                                 keyboard?.hide()
                                             },
                                             onLongPress = {
@@ -408,129 +451,233 @@ internal fun SpatialSearchBubble(
                 }
             }
 
-            if (matched.isEmpty()) {
-                Text(
-                    if (trimmed.isEmpty()) "当前列表还没有歌曲" else "当前列表未找到「$trimmed」",
-                    color = colors.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(vertical = 12.dp, horizontal = 4.dp),
-                )
-            } else {
-                // A–Z rail: only letters that actually have titles, so the rail stays short.
-                if (trimmed.isEmpty()) {
-                    val letters = remember(buckets) { buckets.map { it.first }.distinct() }
-                    Row(
-                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        LetterChip("全部", letter == null, colors) { letter = null }
-                        letters.forEach { initial ->
-                            LetterChip(initial.toString(), letter == initial, colors) { letter = initial }
+            if (scope == SearchScope.CURRENT) {
+                if (matched.isEmpty()) {
+                    Text(
+                        "当前列表未找到「$trimmed」",
+                        color = colors.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(vertical = 12.dp, horizontal = 4.dp),
+                    )
+                } else {
+                    // A–Z rail: only letters that actually have titles, so the rail stays short.
+                    if (trimmed.isEmpty()) {
+                        val letters = remember(buckets) { buckets.map { it.first }.distinct() }
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            LetterChip("全部", letter == null, colors) { letter = null }
+                            letters.forEach { initial ->
+                                LetterChip(initial.toString(), letter == initial, colors) { letter = initial }
+                            }
                         }
                     }
-                }
-                // 结果分层：先按歌手聚合，再落到具体歌曲，长列表不再混成一坨。
-                val artistRows = remember(matched, trimmed) {
-                    if (trimmed.isEmpty()) emptyList()
-                    else matched.filter { it.item.singer.isNotBlank() && it.item.singer.contains(trimmed, ignoreCase = true) }
-                        .groupBy { it.item.singer }
-                        .map { (singer, hits) -> singer to hits }
-                        .take(4)
-                }
-                LazyColumn(
-                    Modifier.fillMaxWidth().heightIn(max = 320.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    if (artistRows.isNotEmpty()) {
-                        item(key = "section-artist") { SearchSectionLabel("歌手 · ${artistRows.size}", colors) }
-                        items(artistRows, key = { "artist:${it.first}" }) { row ->
-                            val (singer, hits) = row
+                    // 结果分层：先按歌手聚合，再落到具体歌曲，长列表不再混成一坨。
+                    val artistRows = remember(matched, trimmed) {
+                        if (trimmed.isEmpty()) emptyList()
+                        else matched.filter { it.item.singer.isNotBlank() && it.item.singer.contains(trimmed, ignoreCase = true) }
+                            .groupBy { it.item.singer }
+                            .map { (singer, hits) -> singer to hits }
+                            .take(4)
+                    }
+                    LazyColumn(
+                        Modifier.fillMaxWidth().heightIn(max = 320.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        if (artistRows.isNotEmpty()) {
+                            item(key = "section-artist") { SearchSectionLabel("歌手 · ${artistRows.size}", colors) }
+                            items(artistRows, key = { "artist:${it.first}" }) { row ->
+                                val (singer, hits) = row
+                                Row(
+                                    Modifier.fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(colors.primary.copy(alpha = 0.06f))
+                                        .springPress().clickable(role = Role.Button, onClickLabel = "跳转到该歌手第一首") {
+                                            saveQuery(trimmed)
+                                            keyboard?.hide()
+                                            onDismiss()
+                                            onJumpToIndex(hits.first().index)
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(singer, color = colors.onSurface, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text("共 ${hits.size} 首", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                                    }
+                                    ChevronRightGlyph(colors.onSurface, Modifier.size(14.dp))
+                                }
+                            }
+                            item(key = "section-track") { SearchSectionLabel("歌曲 · ${matched.size}", colors) }
+                        }
+                        items(matched, key = { it.item.key }) { hit ->
+                            val isPlaying = hit.item.key == playingKey
                             Row(
                                 Modifier.fillMaxWidth()
                                     .clip(RoundedCornerShape(14.dp))
-                                    .background(colors.primary.copy(alpha = 0.06f))
-                                    .springPress().clickable(role = Role.Button, onClickLabel = "跳转到该歌手第一首") {
+                                    .background(if (isPlaying) colors.primary.copy(alpha = 0.12f) else Color.Transparent)
+                                    .clickable {
                                         saveQuery(trimmed)
                                         keyboard?.hide()
                                         onDismiss()
-                                        onJumpToIndex(hits.first().index)
+                                        onJumpToIndex(hit.index)
                                     }
                                     .padding(horizontal = 10.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 Column(Modifier.weight(1f)) {
-                                    Text(singer, color = colors.onSurface, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text("共 ${hits.size} 首", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                                }
-                                ChevronRightGlyph(colors.onSurface, Modifier.size(14.dp))
-                            }
-                        }
-                        item(key = "section-track") { SearchSectionLabel("歌曲 · ${matched.size}", colors) }
-                    }
-                    items(matched, key = { it.item.key }) { hit ->
-                        val isPlaying = hit.item.key == playingKey
-                        Row(
-                            Modifier.fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(if (isPlaying) colors.primary.copy(alpha = 0.12f) else Color.Transparent)
-                                .clickable {
-                                    saveQuery(trimmed)
-                                    keyboard?.hide()
-                                    onDismiss()
-                                    onJumpToIndex(hit.index)
-                                }
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    hit.item.name,
-                                    color = if (isPlaying) colors.primary else colors.onSurface,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = if (isPlaying) FontWeight.SemiBold else FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                if (hit.item.singer.isNotBlank()) {
                                     Text(
-                                        hit.item.singer,
-                                        color = colors.onSurfaceVariant,
-                                        style = MaterialTheme.typography.bodySmall,
+                                        hit.item.name,
+                                        color = if (isPlaying) colors.primary else colors.onSurface,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = if (isPlaying) FontWeight.SemiBold else FontWeight.Medium,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
+                                    if (hit.item.singer.isNotBlank()) {
+                                        Text(
+                                            hit.item.singer,
+                                            color = colors.onSurfaceVariant,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                Box(
+                                    Modifier.size(32.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.onSurface.copy(alpha = 0.08f))
+                                        .springPress().clickable(
+                                            role = Role.Button,
+                                            onClickLabel = if (hit.item.collection) "打开" else "播放",
+                                        ) {
+                                            saveQuery(trimmed)
+                                            keyboard?.hide()
+                                            onDismiss()
+                                            if (!hit.item.collection) onJumpToIndex(hit.index)
+                                            onActivateItem(hit.item)
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (hit.item.collection) ChevronRightGlyph(colors.onSurface, Modifier.size(14.dp))
+                                    else PlayTriangleGlyph(colors.onSurface, Modifier.size(13.dp))
                                 }
                             }
-                            Box(
-                                Modifier.size(32.dp)
-                                    .clip(CircleShape)
-                                    .background(colors.onSurface.copy(alpha = 0.08f))
-                                    .springPress().clickable(
-                                        role = Role.Button,
-                                        onClickLabel = if (hit.item.collection) "打开" else "播放",
-                                    ) {
-                                        saveQuery(trimmed)
-                                        keyboard?.hide()
-                                        onDismiss()
-                                        if (!hit.item.collection) onJumpToIndex(hit.index)
-                                        onActivateItem(hit.item)
-                                    },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                if (hit.item.collection) ChevronRightGlyph(colors.onSurface, Modifier.size(14.dp))
-                                else PlayTriangleGlyph(colors.onSurface, Modifier.size(13.dp))
+                        }
+                    }
+                }
+            } else {
+                if (trimmed.isEmpty()) {
+                    Text(
+                        "输入关键词搜索全网歌曲",
+                        color = colors.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(vertical = 12.dp, horizontal = 4.dp),
+                    )
+                } else {
+                    if (onlineSnapshot.loading) {
+                        LinearProgressIndicator(Modifier.fillMaxWidth().clip(CircleShape))
+                    }
+                    if (onlineSnapshot.error.isNotEmpty()) {
+                        Text(onlineSnapshot.error, color = colors.error, style = MaterialTheme.typography.bodySmall)
+                    } else if (!onlineSnapshot.loading && onlineSnapshot.tracks.isEmpty()) {
+                        Text(
+                            "未找到相关歌曲",
+                            color = colors.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(vertical = 12.dp, horizontal = 4.dp),
+                        )
+                    } else {
+                        LazyColumn(
+                            Modifier.fillMaxWidth().heightIn(max = 320.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            itemsIndexed(onlineSnapshot.tracks, key = { idx, t -> "${t.provider}:${t.onlineId}:${t.id}:$idx" }, contentType = { _, _ -> "online" }) { index, track ->
+                                Row(
+                                    Modifier.fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .clickable {
+                                            saveQuery(trimmed)
+                                            keyboard?.hide()
+                                            onDismiss()
+                                            onPlayOnline(onlineSnapshot.tracks, index)
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            track.title,
+                                            color = colors.onSurface,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            track.artist.ifBlank { bridge.t("player.unknownArtist") },
+                                            color = colors.onSurfaceVariant,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    if (track.provider.isNotBlank() && track.onlineId.isNotBlank()) {
+                                        val ctx = androidx.compose.ui.platform.LocalContext.current
+                                        Box(
+                                            Modifier.size(28.dp)
+                                                .clip(CircleShape)
+                                                .springPress().clickable(role = Role.Button, onClickLabel = "下载") {
+                                                    requestOnlineTrackDownload(ctx, bridge, track)
+                                                },
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            androidx.compose.foundation.Canvas(Modifier.size(13.dp)) {
+                                                val ink = colors.onSurfaceVariant.copy(alpha = 0.80f)
+                                                val stroke = 1.6.dp.toPx()
+                                                val cx = size.width * 0.5f
+                                                drawLine(ink, Offset(cx, size.height * 0.12f), Offset(cx, size.height * 0.68f), stroke, StrokeCap.Round)
+                                                drawLine(ink, Offset(cx - size.width * 0.24f, size.height * 0.46f), Offset(cx, size.height * 0.70f), stroke, StrokeCap.Round)
+                                                drawLine(ink, Offset(cx + size.width * 0.24f, size.height * 0.46f), Offset(cx, size.height * 0.70f), stroke, StrokeCap.Round)
+                                                drawLine(ink, Offset(size.width * 0.16f, size.height * 0.88f), Offset(size.width * 0.84f, size.height * 0.88f), stroke, StrokeCap.Round)
+                                            }
+                                        }
+                                    }
+                                    PlayTriangleGlyph(colors.onSurfaceVariant, Modifier.size(13.dp))
+                                }
                             }
                         }
                     }
                 }
             }
-
             }
             }
             }
         }
+    }
+}
+
+@Composable
+private fun ScopeChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Box(
+        Modifier.clip(CircleShape)
+            .background(if (selected) colors.primaryContainer else colors.onSurface.copy(alpha = 0.06f))
+            .springPress().clickable(role = Role.Tab, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+    ) {
+        Text(
+            label,
+            color = if (selected) colors.onPrimaryContainer else colors.onSurfaceVariant,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            maxLines = 1,
+        )
     }
 }
 
