@@ -1,7 +1,9 @@
 #![allow(clippy::missing_safety_doc)]
 mod icolor;
 mod jni;
-use jni::{array_length, direct_range, Critical, Env, JObject};
+mod liquid_glass;
+mod grid3d;
+use jni::{Critical, Env, JObject, array_length, direct_range};
 const FALSE: u8 = 0;
 const TRUE: u8 = 1;
 #[no_mangle]
@@ -104,11 +106,7 @@ pub unsafe extern "system" fn Java_top_izuna_yuling_spatial_SpatialNative_native
     a: f32,
     b: f32,
 ) -> u8 {
-    if daily_spatial::command(id, op, index, a, b) {
-        TRUE
-    } else {
-        FALSE
-    }
+    if daily_spatial::command(id, op, index, a, b) { TRUE } else { FALSE }
 }
 #[no_mangle]
 pub unsafe extern "system" fn Java_top_izuna_yuling_spatial_SpatialNative_nativeDailySpatialHit(
@@ -136,11 +134,7 @@ pub unsafe extern "system" fn Java_top_izuna_yuling_spatial_SpatialNative_native
             return FALSE;
         }
         let out = std::slice::from_raw_parts_mut(ptr as *mut f32, daily_spatial::FLOATS);
-        if daily_spatial::step(id, dt, w, h, out) {
-            TRUE
-        } else {
-            FALSE
-        }
+        if daily_spatial::step(id, dt, w, h, out) { TRUE } else { FALSE }
     }
 }
 
@@ -300,11 +294,7 @@ pub unsafe extern "system" fn Java_top_izuna_yuling_spatial_SpatialNative_native
             return FALSE;
         }
         let out = std::slice::from_raw_parts_mut(ptr as *mut f32, 14);
-        if render_policy::context_blur_kernel(radius, density, out) {
-            TRUE
-        } else {
-            FALSE
-        }
+        if render_policy::context_blur_kernel(radius, density, out) { TRUE } else { FALSE }
     }
 }
 
@@ -421,3 +411,152 @@ pub unsafe extern "system" fn Java_top_izuna_yuling_spatial_SpatialNative_native
 #[path = "particles/lib.rs"]
 mod particles;
 mod ui_motion;
+
+#[no_mangle]
+pub unsafe extern "system" fn Java_top_izuna_yuling_spatial_SpatialNative_nativeLiquidGlassRender(
+    env: Env,
+    _class: JObject,
+    output: JObject,
+    width: i32,
+    height: i32,
+    radius: f32,
+    time: f32,
+    dark: u8,
+    accent: i32,
+) -> u8 {
+    if width <= 0 || height <= 0 {
+        return FALSE;
+    }
+    let (w, h) = (width as usize, height as usize);
+    let Some(count) = w.checked_mul(h) else { return FALSE };
+    unsafe {
+        if array_length(env, output) < count {
+            return FALSE;
+        }
+        let Some(mut held) = Critical::<i32>::get(env, output, count) else { return FALSE };
+        let pixels = std::slice::from_raw_parts_mut(held.slice().as_mut_ptr() as *mut u32, count);
+        if liquid_glass::render(w, h, radius, time, dark != 0, accent as u32, pixels) { TRUE } else { FALSE }
+    }
+}
+
+
+fn grid3d_mut<'a>(id: i64) -> Option<&'a mut grid3d::Grid3d> {
+    if id == 0 {
+        None
+    } else {
+        Some(unsafe { &mut *(id as *mut grid3d::Grid3d) })
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "system" fn Java_top_izuna_yuling_spatial_SpatialNative_nativeGrid3DCreate(
+    _env: Env,
+    _class: JObject,
+) -> i64 {
+    Box::into_raw(Box::new(grid3d::Grid3d::new())) as i64
+}
+
+#[no_mangle]
+pub unsafe extern "system" fn Java_top_izuna_yuling_spatial_SpatialNative_nativeGrid3DRelease(
+    _env: Env,
+    _class: JObject,
+    id: i64,
+) {
+    if id != 0 {
+        drop(unsafe { Box::from_raw(id as *mut grid3d::Grid3d) });
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "system" fn Java_top_izuna_yuling_spatial_SpatialNative_nativeGrid3DConfigure(
+    _env: Env,
+    _class: JObject,
+    id: i64,
+    count: i32,
+    cover: f32,
+    gap: f32,
+    max_distance: f32,
+) -> u8 {
+    let Some(g) = grid3d_mut(id) else { return FALSE };
+    g.configure(count, cover, gap, max_distance);
+    TRUE
+}
+
+#[no_mangle]
+pub unsafe extern "system" fn Java_top_izuna_yuling_spatial_SpatialNative_nativeGrid3DStep(
+    env: Env,
+    _class: JObject,
+    id: i64,
+    dt: f32,
+    viewport_w: f32,
+    viewport_h: f32,
+    output: JObject,
+) -> u8 {
+    let Some(g) = grid3d_mut(id) else { return FALSE };
+    unsafe {
+        let n = array_length(env, output);
+        if n < grid3d::FLOATS {
+            return FALSE;
+        }
+        let Some(mut held) = Critical::<f32>::get(env, output, grid3d::FLOATS) else { return FALSE };
+        if g.step(dt, viewport_w, viewport_h, held.slice()) { TRUE } else { FALSE }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "system" fn Java_top_izuna_yuling_spatial_SpatialNative_nativeGrid3DDrag(
+    _env: Env,
+    _class: JObject,
+    id: i64,
+    delta_dp: f32,
+) -> u8 {
+    let Some(g) = grid3d_mut(id) else { return FALSE };
+    g.drag(delta_dp);
+    TRUE
+}
+
+#[no_mangle]
+pub unsafe extern "system" fn Java_top_izuna_yuling_spatial_SpatialNative_nativeGrid3DFling(
+    _env: Env,
+    _class: JObject,
+    id: i64,
+    velocity_dp: f32,
+) -> u8 {
+    let Some(g) = grid3d_mut(id) else { return FALSE };
+    g.fling(velocity_dp);
+    TRUE
+}
+
+#[no_mangle]
+pub unsafe extern "system" fn Java_top_izuna_yuling_spatial_SpatialNative_nativeGrid3DFocus(
+    _env: Env,
+    _class: JObject,
+    id: i64,
+    index: i32,
+) -> u8 {
+    let Some(g) = grid3d_mut(id) else { return FALSE };
+    g.focus(index);
+    TRUE
+}
+
+#[no_mangle]
+pub unsafe extern "system" fn Java_top_izuna_yuling_spatial_SpatialNative_nativeGrid3DFocused(
+    _env: Env,
+    _class: JObject,
+    id: i64,
+) -> i32 {
+    grid3d_mut(id).map(|g| g.focused()).unwrap_or(-1)
+}
+
+#[no_mangle]
+pub unsafe extern "system" fn Java_top_izuna_yuling_spatial_SpatialNative_nativeGrid3DTap(
+    _env: Env,
+    _class: JObject,
+    id: i64,
+    x: f32,
+    y: f32,
+    viewport_w: f32,
+    viewport_h: f32,
+) -> i32 {
+    grid3d_mut(id).map(|g| g.tap(x, y, viewport_w, viewport_h)).unwrap_or(-1)
+}

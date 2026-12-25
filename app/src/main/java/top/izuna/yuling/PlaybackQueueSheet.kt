@@ -39,6 +39,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -90,6 +91,10 @@ internal fun PlaybackQueueOverlay(
     }
     if (!visible && !open) return
     val dark = LocalFoliaDark.current
+    val app = FoliaApp.from(androidx.compose.ui.platform.LocalContext.current)
+    app.appearanceVersion
+    val liquidEnabled = app.displaySettings.liquidGlassEnabled
+    val px = LocalDensity.current.density
     val colors = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
@@ -144,9 +149,18 @@ internal fun PlaybackQueueOverlay(
                 Modifier.offset(r.left.dp, r.top.dp)
                     .size(r.width.coerceAtLeast(1f).dp, r.height.coerceAtLeast(1f).dp)
                     .clip(RoundedCornerShape(radius.dp))
-                    .frostedBackdrop(frost, dark)
+                    .frostedBackdrop(frost, dark, lens = liquidEnabled, cornerRadiusPx = radius * px, refracting = p > .97f)
                     .pointerInput(Unit) { detectTapGestures { } },
             ) {
+                if (liquidEnabled) {
+                    Box(Modifier.matchParentSize().liquidGlassSurface(
+                        enabled = true,
+                        dark = dark,
+                        cornerRadiusPx = radius * px,
+                        seed = 2.7f,
+                    ))
+                    Box(Modifier.matchParentSize().liquidGlassFinish(dark, radius * px))
+                }
                 Column(
                     Modifier.requiredWidth(widthDp.dp)
                         .requiredHeight(sheetHeight.dp)

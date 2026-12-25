@@ -1,5 +1,5 @@
 //! Playback-centred compact wave. Shape is cached once, cards retain velocity and acceleration on retarget.
-use super::{block, block_index, HashMap, OnceLock, Spring};
+use super::{HashMap, OnceLock, Spring, block, block_index};
 pub(super) const PEAK: f32 = 1.20; // Only the active card reaches this extraction height.
 pub(super) const COVER_OCCLUSION: f32 = 0.385; // Within the requested 35–40% lower-cover overlap.
 pub(super) const BROWSE_STRENGTH: f32 = 0.92;

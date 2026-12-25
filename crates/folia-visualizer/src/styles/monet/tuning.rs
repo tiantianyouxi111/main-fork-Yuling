@@ -94,12 +94,7 @@ const LYRICS: &[Item] = &[
         hint_key: None,
         default: true,
     },
-    Item::Switch {
-        key: "rainbowLyrics",
-        label_key: "options.monetRainbowLyrics",
-        hint_key: None,
-        default: false,
-    },
+    Item::Switch { key: "rainbowLyrics", label_key: "options.monetRainbowLyrics", hint_key: None, default: false },
     Item::Switch { key: "showDescription", label_key: "options.monetShowDescription", hint_key: None, default: true },
 ];
 

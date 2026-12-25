@@ -398,9 +398,7 @@ impl Omni {
                 {
                     Err(_) => Err(OmniError::AudioTimeout("response headers")),
                     Ok(Err(err)) => Err(OmniError::Http(err.without_url())),
-                    Ok(Ok(response)) => response
-                        .error_for_status()
-                        .map_err(|err| OmniError::Http(err.without_url())),
+                    Ok(Ok(response)) => response.error_for_status().map_err(|err| OmniError::Http(err.without_url())),
                 };
                 match outcome {
                     Ok(response) => break response,

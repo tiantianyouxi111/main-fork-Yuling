@@ -5,7 +5,7 @@ pub const RIGHT: f32 = 0.6;
 pub const TOP: f32 = 0.6;
 pub const BOTTOM: f32 = -0.73333335; // Shared by geometry, volume picking and the dust silhouette. Optical path: daily_rhine.frag.
 pub const THICK: f32 = 1.7 / 30.; // 1.7 cm glass against a 30 cm cover.
-                                  // Separate exterior print faces; tiny stand-off prevents coplanar glass/print z-fighting.
+// Separate exterior print faces; tiny stand-off prevents coplanar glass/print z-fighting.
 pub const PRINT_Z: f32 = THICK / 2. + 0.0004;
 pub const MAX_FLOATS: usize = 6 * 6 * 6 * 6 * 6;
 /// Compact only bit-identical position/normal pairs. Keep every triangle and its
@@ -73,15 +73,7 @@ pub fn mesh(kind: i32, out: &mut [f32]) -> Option<usize> {
     }
     let coordinate = |axis: usize, i: usize| {
         let h = half[axis];
-        if n == 2 {
-            if i == 0 {
-                -h
-            } else {
-                h
-            }
-        } else {
-            [-h, -h + r * 0.293, -h + r, 0., h - r, h - r * 0.293, h][i]
-        }
+        if n == 2 { if i == 0 { -h } else { h } } else { [-h, -h + r * 0.293, -h + r, 0., h - r, h - r * 0.293, h][i] }
     };
     let mut at = 0;
     for axis in 0..3 {

@@ -17,19 +17,11 @@ pub fn submission(frame: i64, deadline: i64, now: i64, last: i64, _cost: i64, wa
     DRAW
 }
 pub fn upload_allowance(deadline: i64, now: i64, cost: i64) -> i32 {
-    if deadline <= 0 || deadline.saturating_sub(now) > cost.clamp(100_000, 8_000_000) + 500_000 {
-        1
-    } else {
-        0
-    }
+    if deadline <= 0 || deadline.saturating_sub(now) > cost.clamp(100_000, 8_000_000) + 500_000 { 1 } else { 0 }
 }
 pub fn draw_cost(previous: i64, sample: i64) -> i64 {
     let sample = sample.clamp(100_000, 8_000_000);
-    if previous <= 0 {
-        sample
-    } else {
-        (previous * 3 + sample) / 4
-    }
+    if previous <= 0 { sample } else { (previous * 3 + sample) / 4 }
 }
 pub fn loudness_ramp(from: i32, to: i32, elapsed: i64, duration: i64) -> i32 {
     if duration <= 0 {
@@ -40,11 +32,7 @@ pub fn loudness_ramp(from: i32, to: i32, elapsed: i64, duration: i64) -> i32 {
 }
 /// Viewport orientation, independent of whether the user selected Map or Rhine.
 pub fn screen_edges(w: f32, h: f32) -> [f32; 3] {
-    if w > h {
-        [0., h, 0.]
-    } else {
-        [(h * 0.18).clamp(56., 120.), h - (h * 0.23).clamp(72., 152.), 1.]
-    }
+    if w > h { [0., h, 0.] } else { [(h * 0.18).clamp(56., 120.), h - (h * 0.23).clamp(72., 152.), 1.] }
 }
 pub fn edge_factor(y: f32, h: f32, top: f32, bottom: f32) -> f32 {
     if top <= 0. && bottom >= h {

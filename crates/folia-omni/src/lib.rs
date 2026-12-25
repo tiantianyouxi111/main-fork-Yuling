@@ -25,10 +25,7 @@ use std::sync::Arc;
 use folia_core::{AudioQuality, ChorusRange, Lyrics, OnlineId, Track, UNLISTED_AUDIO_QUALITY_LEVELS};
 use folia_lyrics::{ChorusSource, resolve_chorus};
 
-pub use paging::{
-    kugou_search_page, netease_search_page,
-    qq_anonymous_search_page, qq_session_search_page,
-};
+pub use paging::{kugou_search_page, netease_search_page, qq_anonymous_search_page, qq_session_search_page};
 pub use qr::LoginQr;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;

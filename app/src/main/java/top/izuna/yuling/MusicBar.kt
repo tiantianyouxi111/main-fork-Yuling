@@ -252,7 +252,7 @@ internal fun MusicBar(bridge: FoliaBridge,playback: PlaybackSnapshot,frost: Fros
             val progressValue=(seeking?:playhead.toFloat()).coerceIn(0f,duration)
             PlayerProgress(progressValue/duration,progressValue.toDouble(),playback.durationSeconds,p,hasTrack&&p>.8f,
                 onScrub={seeking=it*duration},onCancel={seeking=null},
-                onCommit={fraction->action {bridge.seek((fraction*duration).toDouble())};seeking=null},modifier=Modifier.at(g.progress),inlineTimes=g.inlineTimes*p)
+                onCommit={fraction->action {bridge.seek((fraction*duration).toDouble())};seeking=null},modifier=Modifier.at(g.progress),inlineTimes=g.inlineTimes*p,frost=frost)
             PlayerTransport(when(playback.repeatMode){RepeatMode.ONE->R.drawable.salam_mode_one;else->R.drawable.salam_mode_sequence},
                 "循环模式",p>.8f,{action {bridge.cycleRepeat()}},Modifier.at(g.mode).graphicsLayer {alpha=g.auxAlpha},padding=g.auxSize*.25f,available=true)
             PlayerTransport(R.drawable.salam_lyrics,"歌词",p>.8f,{showLyrics=!showLyrics;showQueue=false},

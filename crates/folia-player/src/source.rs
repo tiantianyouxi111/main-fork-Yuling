@@ -79,9 +79,11 @@ impl Source {
                 linear_seek: linear_seek.clone(),
             }),
             None => {
-                let mut file = File::open(path).map_err(|source| PlayerError::Open { path: path.to_owned(), source })?;
+                let mut file =
+                    File::open(path).map_err(|source| PlayerError::Open { path: path.to_owned(), source })?;
                 if offset > 0 {
-                    file.seek(SeekFrom::Start(offset)).map_err(|source| PlayerError::Open { path: path.to_owned(), source })?;
+                    file.seek(SeekFrom::Start(offset))
+                        .map_err(|source| PlayerError::Open { path: path.to_owned(), source })?;
                 }
                 Box::new(file)
             }

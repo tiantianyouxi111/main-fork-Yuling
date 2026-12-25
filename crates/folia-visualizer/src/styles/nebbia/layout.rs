@@ -338,7 +338,14 @@ fn choose(job: Choose<'_>) -> Option<Candidate> {
             let (bb, bb_w, bb_h) = bounds(&composed.items);
             let simple = matches!(name.as_str(), "ribbon" | "lines2" | "lines3");
             let max_h = usable_h * if name == "ribbon" { 0.28 } else { 0.52 };
-            let max_w = usable_w * if simple { 0.94 } else if portrait { 0.86 } else { 0.68 };
+            let max_w = usable_w
+                * if simple {
+                    0.94
+                } else if portrait {
+                    0.86
+                } else {
+                    0.68
+                };
             let fit = (max_w / bb_w).min(max_h / bb_h).min(s_max);
             if fit < s_min * 0.75 {
                 continue;

@@ -7,6 +7,7 @@ import android.view.View
 import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
+import com.lab.hv.LyricFocusOverlayView
 import com.lab.hv.NowPlayingLyricsTickerView
 import com.lab.hv.util.AppStrings
 import top.izuna.yuling.bridge.FoliaBridge
@@ -91,6 +92,12 @@ internal class MonetPosterView(context: Context, bridge: FoliaBridge) : FrameLay
         isClickable = false
         isFocusable = false
     }
+    // Full-stage transparent layer sandwiched between the poster and the lyric ticker. The
+    // Monet focus burst lives in the blank right half of the stage, outside the ticker's bounds.
+    private val focusOverlay = LyricFocusOverlayView(context).apply {
+        visibility = View.INVISIBLE
+        setDrawer { canvas -> ticker?.drawFocusOverlay(canvas) }
+    }
     private var snapshotBitmap: Bitmap? = null
     private var ticker: NowPlayingLyricsTickerView? = null
     private var tickerShown = false
@@ -171,6 +178,7 @@ internal class MonetPosterView(context: Context, bridge: FoliaBridge) : FrameLay
         AppStrings.init(context)
         addView(poster, LayoutParams(-1, -1))
         addView(transitionSnapshot, LayoutParams(-1, -1))
+        addView(focusOverlay, LayoutParams(-1, -1))
         poster.onRail = { geometry, lines ->
             if (geometry != null) bounds = geometry
             if (lines != null) replaceRows(lines) else geometry?.let { placeTicker() }
@@ -207,6 +215,7 @@ internal class MonetPosterView(context: Context, bridge: FoliaBridge) : FrameLay
         // Keep the original row pools, spring chain and parse executor across songs.
         val view = ticker ?: NowPlayingLyricsTickerView(context).also {
             ticker = it
+            it.setFocusOverlayView(focusOverlay)
             it.visibility = View.INVISIBLE
             it.applyDarkMode(dark)
             // Portrait lyric rows are large and close together; keep waiting lines crisp instead
@@ -367,6 +376,12 @@ internal class MonetPosterView(context: Context, bridge: FoliaBridge) : FrameLay
                 }
             }
         }
+        val overlayVisible = shown
+        val overlayTarget = if (overlayVisible) View.VISIBLE else View.INVISIBLE
+        if (focusOverlay.visibility != overlayTarget) {
+            focusOverlay.visibility = overlayTarget
+            focusOverlay.invalidate()
+        }
         report(when {
             !monetMode -> posterStatus
             posterStatus == 1 && rowsFailed -> 5
@@ -381,6 +396,8 @@ internal class MonetPosterView(context: Context, bridge: FoliaBridge) : FrameLay
         rowsFailed = false
         tickerShown = false
         clockStampUptime = 0L
+        focusOverlay.visibility = View.INVISIBLE
+        focusOverlay.invalidate()
         poster.setTickerReady(false)
         ticker?.let { view ->
             view.animate().cancel()

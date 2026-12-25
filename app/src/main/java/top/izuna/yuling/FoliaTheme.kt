@@ -4,6 +4,7 @@ import android.graphics.BitmapFactory
 import android.util.LruCache
 import androidx.compose.animation.core.Animatable
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.animation.core.tween
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -70,7 +71,9 @@ internal fun FoliaTheme(bridge: FoliaBridge,dark: Boolean,playback: PlaybackSnap
         clock.snapTo(0f)
         clock.animateTo(1f,tween(420)) {shown=blendScheme(from,target,value);playerShown=playerFrom.blend(playerTarget,value)}
     }
-    CompositionLocalProvider(LocalFoliaDark provides dark,LocalPlayerPalette provides playerShown,
+    val deviceProfile=FoliaApp.from(LocalContext.current).displaySettings.deviceProfile
+    CompositionLocalProvider(LocalDeviceLayout provides deviceLayoutFor(deviceProfile),
+        LocalFoliaDark provides dark,LocalPlayerPalette provides playerShown,
         LocalArtworkClusters provides seed.clusters.takeIf { seedOwner == identity }) {
         MaterialTheme(colorScheme=shown,content=content)
     }

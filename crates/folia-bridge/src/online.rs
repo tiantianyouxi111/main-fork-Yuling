@@ -254,13 +254,8 @@ impl OnlineHost {
                 let before: Vec<String> = omni.custom_sources().scripts.into_iter().map(|s| s.id).collect();
                 omni.import_source_url(&url).await.map_err(|error| error.label_key().to_owned())?;
                 // A freshly imported source is enabled right away; the toggle in the sheet can turn it off again.
-                let fresh: Vec<String> = omni
-                    .custom_sources()
-                    .scripts
-                    .into_iter()
-                    .map(|s| s.id)
-                    .filter(|id| !before.contains(id))
-                    .collect();
+                let fresh: Vec<String> =
+                    omni.custom_sources().scripts.into_iter().map(|s| s.id).filter(|id| !before.contains(id)).collect();
                 for id in fresh {
                     let target = omni.clone();
                     let _ = tokio::task::spawn_blocking(move || target.enable_source(&id, true)).await;

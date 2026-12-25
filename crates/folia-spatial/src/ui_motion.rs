@@ -1,6 +1,6 @@
 // One call advances a whole bubble. The Android layout reads the resulting outline and
 // content transforms at its own measurement points; a reversal keeps the same state.
-use crate::jni::{array_length, Critical, Env, JObject};
+use crate::jni::{Critical, Env, JObject, array_length};
 use std::f32::consts::TAU;
 
 fn smooth(t: f32) -> f32 {

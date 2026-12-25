@@ -50,6 +50,7 @@ import top.izuna.yuling.bridge.FoliaBridge
 import top.izuna.yuling.bridge.HomeSnapshot
 import top.izuna.yuling.bridge.LibraryTrack
 import top.izuna.yuling.bridge.SessionPhase
+import top.izuna.yuling.bridge.ScanPhase
 import top.izuna.yuling.bridge.SessionSnapshot
 import kotlinx.coroutines.Dispatchers
 import android.os.SystemClock
@@ -92,6 +93,7 @@ internal fun HomePage(
     val app = FoliaApp.from(androidx.compose.ui.platform.LocalContext.current)
     app.appearanceVersion
     val tab = app.homeTab
+    val homeLayout = app.displaySettings.homeLayout
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     val session by produceState(initialValue = SessionSnapshot(SessionPhase.RESOLVING, "", "", "", ""), bridge, lifecycle) {
         lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
@@ -111,7 +113,9 @@ internal fun HomePage(
                         // feed every second re-fetched the whole catalogue and stuttered scrolling.
                         val now = SystemClock.uptimeMillis()
                         val empty = if (tab == "explore") value.explore.isEmpty() else value.cards.isEmpty()
-                        if (tab != "local" && tab != "custom" && (empty || now - lastKick >= 60_000L)) {
+                        // 出错后不要每秒重试：否则 loading 会反复清空 error，界面永远停在「加载中」。
+                        val freshKick = empty && value.error.isEmpty()
+                        if (tab != "local" && tab != "custom" && (freshKick || now - lastKick >= 60_000L)) {
                             lastKick = now
                             bridge.beginHome(tab)
                         }
@@ -138,6 +142,14 @@ internal fun HomePage(
     androidx.compose.runtime.LaunchedEffect(tab, session.provider) {
         savedCollectionKey = null
     }
+    val openTile = rememberUpdatedState<(WallItem) -> Unit> { item ->
+        when (item.kind) {
+            "song" -> onPlay(shell.tracks, item.index)
+            "fm" -> onPlay(bridge.personalFm(), 0)
+            "explore-song" -> onPlay(bridge.exploreTracks(item.section), item.index)
+            else -> Unit // Collections stay inside the spatial scene.
+        }
+    }
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Box(modifier = Modifier.fillMaxSize()) {
             Box(modifier = Modifier.fillMaxSize()) {
@@ -154,6 +166,16 @@ internal fun HomePage(
                             CustomSourcesPage(bridge, bottomInset = playerInset + controlsInset)
                         } else if (online && session.phase != SessionPhase.SIGNED_IN) {
                             Guest(bridge, session.phase == SessionPhase.RESOLVING)
+                        } else if (homeLayout == "grid") {
+                            // 网格页签始终留在屏幕上：推荐/专辑/本地为空时在舞台里显示提示，不再整页变成「暂无内容」。
+                            FoliaSpatialWall(
+                                bridge, items, shell, { openTile.value(it) }, onPlay, onToggle, action,
+                                playerInset + controlsInset, frost::sourceFramePresented,
+                                layoutMode = "grid",
+                                homeLoading = home.loading,
+                                homeError = home.error,
+                                scanRunning = shell.scan.phase == ScanPhase.RUNNING,
+                            )
                         } else if (items.isEmpty()) {
                             if (tab == "local") {
                                 LocalEmptyState(
@@ -166,14 +188,6 @@ internal fun HomePage(
                                 Text(bridge.t("home.loadingLibrary"), modifier = Modifier.align(Alignment.Center).padding(24.dp))
                             }
                         } else {
-                            val openTile = rememberUpdatedState<(WallItem) -> Unit> { item ->
-                                when (item.kind) {
-                                    "song" -> onPlay(shell.tracks, item.index)
-                                    "fm" -> onPlay(bridge.personalFm(), 0)
-                                    "explore-song" -> onPlay(bridge.exploreTracks(item.section), item.index)
-                                    else -> Unit // Collections stay inside the spatial scene.
-                                }
-                            }
                             FoliaSpatialWall(
                                 bridge, items, shell, { openTile.value(it) }, onPlay, onToggle, action,
                                 playerInset + controlsInset, frost::sourceFramePresented,
@@ -183,6 +197,7 @@ internal fun HomePage(
                                     savedCollectionKey = key
                                     savedCollectionStyle = style
                                 },
+                                layoutMode = homeLayout,
                             )
                         }
                         if (LocalCornerNavigation.current?.insideAlbum != true && message != null) Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)).padding(bottom = playerInset).avoidPlayer().onSizeChanged { controlsInset = with(density) { it.height.toDp() } }) {

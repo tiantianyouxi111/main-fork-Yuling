@@ -280,7 +280,7 @@ internal fun IntroScreen(onDone: () -> Unit) {
                         }
                         Spacer(Modifier.height(30.dp))
                         Text(
-                            "屿灵",
+                            "folia-xinxin",
                             color = colors.onSurface,
                             fontSize = 40.sp,
                             fontWeight = FontWeight.SemiBold,

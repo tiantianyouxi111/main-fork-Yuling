@@ -23,10 +23,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import top.izuna.yuling.spatial.sceneInk
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 @Composable
 internal fun AboutSettingsSection(dark: Boolean, interactive: Boolean) {
@@ -35,14 +32,13 @@ internal fun AboutSettingsSection(dark: Boolean, interactive: Boolean) {
     val accent = MaterialTheme.colorScheme.primary
     val version = BuildConfig.VERSION_NAME
     val updateSource = remember(context) { YulingUpdater.source(context) }
-    var status by remember { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
+    val updateState by YulingUpdater.ui.collectAsState()
+    val updating = updateState.phase == YulingUpdater.Phase.CHECKING || updateState.phase == YulingUpdater.Phase.DOWNLOADING
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         WindowGroup(null, dark) {
             Column(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                BasicText("屿灵 v$version", style = TextStyle(
+                BasicText("folia-xinxin v$version", style = TextStyle(
                     color = ink, fontFamily = FontFamily.Default, fontSize = 24.sp,
                     lineHeight = 30.sp, fontWeight = FontWeight.SemiBold))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -56,43 +52,20 @@ internal fun AboutSettingsSection(dark: Boolean, interactive: Boolean) {
             }
         }
         WindowGroup("更新", dark) {
-            AboutAction("检查更新",
-                when {
-                    busy -> status.ifBlank { "正在检查…" }
-                    status.isNotBlank() -> status
-                    else -> "点击联网检查，发现新版本会自动下载并调起安装"
+            AboutAction(
+                title = "检查更新",
+                detail = updateState.message.ifBlank {
+                    "检查folia-xinxin新版本，App 内下载校验并直接调起系统安装器"
                 },
-                ink, accent, enabled = interactive && !busy,
+                ink = ink,
+                accent = accent,
+                enabled = interactive && !updating,
+                progress = if (updateState.phase == YulingUpdater.Phase.DOWNLOADING) updateState.progress else null,
             ) {
-                if (updateSource.isBlank()) {
-                    status = "未配置更新源：构建时用 YULING_UPDATE_SOURCE 指定清单地址"
-                } else {
-                busy = true
-                status = "正在检查…"
-                scope.launch {
-                    val info = withContext(Dispatchers.IO) { YulingUpdater.check(context) }
-                    if (info == null) {
-                        status = "检查失败：更新源不可达"; busy = false
-                    } else if (!YulingUpdater.isNewer(info.version, version)) {
-                        status = "已是最新版本 $version"; busy = false
-                    } else {
-                        status = "发现新版本 ${info.version}，开始下载"
-                        val progress: (Int) -> Unit = { percent ->
-                            status = if (percent >= 0) "正在下载 $percent%" else "正在下载…"
-                        }
-                        val file = withContext(Dispatchers.IO) {
-                            YulingUpdater.download(context, info.url, info.version, progress)
-                                ?: run { kotlinx.coroutines.delay(2_000); YulingUpdater.download(context, info.url, info.version, progress) }
-                        }
-                        busy = false
-                        status = if (file == null) "下载失败：网络中断或安装包校验未通过，请稍后重试"
-                        else if (!YulingUpdater.install(context, file)) "请先允许 屿灵 安装未知来源应用，再点一次检查更新"
-                        else "下载完成，正在调起安装器"
-                    }
-                }
-                }
+                YulingUpdater.checkForUpdates(context, version)
             }
-            AboutInfo("更新源", updateSource.ifBlank { "未配置（构建时用 YULING_UPDATE_SOURCE 指定）" }, ink)
+            AboutInfo("更新源", updateSource, ink)
+            AboutInfo("下载线路", "国内镜像优先（gh-proxy.com / ghproxy.net / ghfast.top），失败自动回退 GitHub 直连", ink)
         }
         WindowGroup("诊断", dark) {
             var perfRunning by remember { mutableStateOf(PerfLog.isRunning()) }
@@ -128,7 +101,7 @@ internal fun AboutSettingsSection(dark: Boolean, interactive: Boolean) {
             }
         }
         WindowGroup("关于", dark) {
-            AboutInfo("屿灵", "版本 $version", ink)
+            AboutInfo("folia-xinxin", "版本 $version", ink)
             AboutInfo("本项目基于 Folia-rust 二次开发", null, ink)
             AboutInfo("包名", context.packageName, ink)
             var copiedGroup by remember { mutableStateOf(false) }
@@ -141,16 +114,16 @@ internal fun AboutSettingsSection(dark: Boolean, interactive: Boolean) {
                 ink, accent, enabled = interactive,
             ) {
                 val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
-                clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("屿灵用户交流群", "1130479879"))
+                clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("folia-xinxin用户交流群", "1130479879"))
                 copiedGroup = true
             }
             AboutAction(
-                "QQ 屿灵官方频道",
+                "QQ folia-xinxin官方频道",
                 if (copiedChannel) "频道号 pd35160550 · 已复制" else "频道号 pd35160550 · 点按复制",
                 ink, accent, enabled = interactive,
             ) {
                 val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
-                clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("屿灵 QQ 官方频道", "pd35160550"))
+                clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("folia-xinxin QQ 官方频道", "pd35160550"))
                 copiedChannel = true
             }
         }
@@ -159,7 +132,7 @@ internal fun AboutSettingsSection(dark: Boolean, interactive: Boolean) {
 
 @Composable
 private fun AboutAction(title: String, detail: String, ink: Color, accent: Color,
-                        enabled: Boolean, onClick: () -> Unit) {
+                        enabled: Boolean, progress: Int? = null, onClick: () -> Unit) {
     val source = remember { MutableInteractionSource() }
     Column(Modifier.fillMaxWidth()
         .springPress().clickable(interactionSource = source, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
@@ -171,6 +144,14 @@ private fun AboutAction(title: String, detail: String, ink: Color, accent: Color
             WindowText("›", if (enabled) ink.copy(alpha = .45f) else ink.copy(alpha = .2f), 16, lineHeight = 22)
         }
         WindowText(detail, if (enabled) ink.copy(alpha = .55f) else ink.copy(alpha = .3f), 12, lineHeight = 18)
+        if (progress != null && progress >= 0) {
+            val fraction = (progress.coerceIn(0, 100) / 100f)
+            Box(Modifier.fillMaxWidth().padding(top = 2.dp).height(4.dp)
+                .clip(RoundedCornerShape(2.dp)).background(ink.copy(alpha = .10f))) {
+                Box(Modifier.fillMaxWidth(fraction).fillMaxHeight()
+                    .clip(RoundedCornerShape(2.dp)).background(accent))
+            }
+        }
     }
 }
 

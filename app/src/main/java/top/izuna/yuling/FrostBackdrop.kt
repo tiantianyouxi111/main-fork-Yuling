@@ -18,6 +18,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
@@ -42,9 +43,12 @@ internal class FrostBackdrop(val source: GraphicsLayer) {
     val revision = mutableLongStateOf(0L)
     var recorded = false
     private var readers by mutableIntStateOf(0)
+    private var lastCaptureNanos = 0L
     private var lastPublishedNanos = 0L
     @Volatile var live = true
     val needed get() = readers > 0
+    private val captureIntervalNanos =
+        if (Build.VERSION.SDK_INT <= 31) 150_000_000L else 100_000_000L
 
     @Composable
     fun observe() {
@@ -54,16 +58,26 @@ internal class FrostBackdrop(val source: GraphicsLayer) {
         }
     }
 
+    /** True when the source should be snapshotted for the glass panes (6.7 fps on API 31). */
+    fun shouldCapture(now: Long = System.nanoTime()): Boolean {
+        if (!live || !needed) return false
+        if (lastCaptureNanos != 0L && now - lastCaptureNanos < captureIntervalNanos) return false
+        lastCaptureNanos = now
+        return true
+    }
+
+    fun markCaptured() {
+        // Publishing from source drawing must not make that drawing observe its own clock.
+        Snapshot.withoutReadObservation { revision.longValue += 1 }
+    }
+
+    /** Kept for spatial-wall/lyrics surfaces that publish their own presented frames. */
     fun sourceFramePresented() {
-        // Corner glass does not need a 60 fps re-capture of the whole screen. Throttling the
-        // revision also prevents a live video/lyric surface from invalidating every blur panel
-        // on each decoded frame.
         if (!live || !needed) return
         val now = System.nanoTime()
         if (lastPublishedNanos != 0L && now - lastPublishedNanos < 100_000_000L) return
         lastPublishedNanos = now
-        // Publishing from source drawing must not make that drawing observe its own clock.
-        Snapshot.withoutReadObservation { revision.longValue += 1 }
+        markCaptured()
     }
 }
 
@@ -83,10 +97,17 @@ internal fun Modifier.frostSource(backdrop: FrostBackdrop, enabled: Boolean = tr
     }
     return layered.drawWithContent {
         if (enabled && backdrop.needed && drawContext.canvas.nativeCanvas.isHardwareAccelerated) {
-            backdrop.source.record { this@drawWithContent.drawContent() }
-            backdrop.recorded = true
-            drawLayer(backdrop.source)
-            backdrop.sourceFramePresented()
+            if (backdrop.shouldCapture()) {
+                // Only snapshot the page at ~6.7 fps on API 31. Between snapshots draw the page
+                // straight to the window; re-recording a full-screen display list every frame
+                // (as the old path did even though revisions were throttled) was wasted work.
+                backdrop.source.record { this@drawWithContent.drawContent() }
+                backdrop.recorded = true
+                drawLayer(backdrop.source)
+                backdrop.markCaptured()
+            } else {
+                drawContent()
+            }
         } else {
             backdrop.recorded = false
             drawContent()
@@ -94,25 +115,91 @@ internal fun Modifier.frostSource(backdrop: FrostBackdrop, enabled: Boolean = tr
     }
 }
 
+/** Draw the blurred neighborhood at [zoom] around [center] (in filtered-layer sample pixels). */
+private fun DrawScope.drawBlurredBackdrop(
+    filtered: GraphicsLayer,
+    overscan: Float,
+    sx: Float,
+    sy: Float,
+    zoom: Float,
+    center: Offset,
+) {
+    translate(-overscan, -overscan) {
+        scale(1f / sx, 1f / sy, Offset.Zero) {
+            if (zoom > 1.0001f) {
+                scale(zoom, zoom, center) { drawLayer(filtered) }
+            } else {
+                drawLayer(filtered)
+            }
+        }
+    }
+}
+
+
+/**
+ * [lens] switches the glass to liquid-glass optics: a clear 1.4 dp blur and a light
+ * translucent tint over the dimmed page. The pane is optically flat: no nested edge
+ * magnification or duplicated backdrop pass, which used to slice background text into stepped
+ * ghost copies along the border and made the pane read as stacked photo frames. The specular
+ * sheen and a single crisp rim live in [liquidGlassFinish]. [refracting] is kept for source
+ * compatibility; the flat lens needs no extra edge passes while morphing.
+ */
 @Composable
-internal fun Modifier.frostedBackdrop(backdrop: FrostBackdrop, dark: Boolean): Modifier {
+internal fun Modifier.frostedBackdrop(
+    backdrop: FrostBackdrop,
+    dark: Boolean,
+    lens: Boolean = false,
+    cornerRadiusPx: Float = 0f,
+    refracting: Boolean = true,
+    // 水滴镜片：受按压/速度驱动放大背景采样，形成轻微的水珠凸透镜折射；面板默认 1f 保持平面。
+    lensZoom: Float = 1f,
+): Modifier {
     backdrop.observe()
     val filtered = rememberGraphicsLayer()
     var position by remember { mutableStateOf(Offset.Zero) }
     val ground = MaterialTheme.colorScheme.background
-    val tint = MaterialTheme.colorScheme.surfaceContainer.copy(alpha=if(dark) .70f else .63f)
-    val fallback = MaterialTheme.colorScheme.surfaceContainer.copy(alpha=.82f)
+    // Liquid glass stays genuinely transparent: only a light tint and a slight darkening so the
+    // page behind remains readable through the glass instead of turning into an opaque card.
+    // Match the density of the 18 % page scrim: the pane must show the same dimmed page behind
+    // it as its surroundings, otherwise a pane over a blank area reads as an opaque white card.
+    val phone = LocalDeviceLayout.current == DeviceLayout.PHONE
+    // 平板沿用用户认可的清晰通透配方；手机屏幕小、面板几乎满屏且容易被歌词穿透，
+    // 增加少量面纱（tint + shade）与 2.4dp 去噪模糊，保证前景文字可读、玻璃仍有层次。
+    val tint = MaterialTheme.colorScheme.surfaceContainer.copy(
+        alpha = when {
+            !lens -> if (dark) .70f else .63f
+            phone -> if (dark) .12f else .18f
+            else -> if (dark) .03f else .02f
+        }
+    )
+    val shade = Color.Black.copy(
+        alpha = when {
+            !lens -> 0f
+            phone -> if (dark) .26f else .10f
+            else -> if (dark) .14f else .11f
+        }
+    )
+    val fallback = MaterialTheme.colorScheme.surfaceContainer.copy(
+        alpha = if (lens) (if (phone) .48f else .34f) else .82f
+    )
     return onGloballyPositioned { position = it.positionInRoot() }.drawWithCache {
-        val radius = 20.dp.toPx() // SalamPlayer TopBarGlassHelper.BLUR_RADIUS_DP.
-        val overscan = maxOf(32.dp.toPx(), radius * 1.5f)
+        // Clear lens: only a hair of blur so reflected background text stays legible. The
+        // neighborhood is captured at 75 % instead of half resolution; the old 50 % + 4 dp blur
+        // made the text behind the glass look visibly out of focus on device.
+        val blurRadius = (if (lens) (if (phone) 2.4.dp else 1.4.dp) else 20.dp).toPx()
+        val overscan = maxOf(28.dp.toPx(), blurRadius * 2.5f)
         val width = size.width + overscan * 2
         val height = size.height + overscan * 2
-        val sample = IntSize(maxOf(1, (width * .5f).roundToInt()), maxOf(1, (height * .5f).roundToInt()))
+        val sampleScale = if (lens) .75f else .5f
+        val sample = IntSize(maxOf(1, (width * sampleScale).roundToInt()), maxOf(1, (height * sampleScale).roundToInt()))
         val sx = sample.width / width
         val sy = sample.height / height
         val relative = position - backdrop.position
         val supported = Build.VERSION.SDK_INT >= 31
-        if (supported) filtered.renderEffect = BlurEffect(radius * minOf(sx, sy), radius * minOf(sx, sy), TileMode.Clamp)
+        if (supported) filtered.renderEffect = BlurEffect(blurRadius * minOf(sx, sy), blurRadius * minOf(sx, sy), TileMode.Clamp)
+        val glassW = size.width
+        val glassH = size.height
+        val lensCenter = Offset((overscan + glassW * 0.5f) * sx, (overscan + glassH * 0.5f) * sy)
         var recordedRevision = Long.MIN_VALUE
         onDrawWithContent {
             val revision = backdrop.revision.longValue
@@ -129,9 +216,10 @@ internal fun Modifier.frostedBackdrop(backdrop: FrostBackdrop, dark: Boolean): M
                     }
                     recordedRevision = revision
                 }
-                translate(-overscan, -overscan) {
-                    scale(1f / sx, 1f / sy, Offset.Zero) { drawLayer(filtered) }
-                }
+                // Flat lens: one blurred pass only. Multi-ring magnification created staircase ghosts.
+                // 水滴控件会传入 1f–1.15f 的 lensZoom，让镜片下的背景像隔着水珠一样轻轻放大。
+                drawBlurredBackdrop(filtered, overscan, sx, sy, lensZoom.coerceIn(0.9f, 1.22f), lensCenter)
+                drawRect(shade)
                 drawRect(tint)
             } else {
                 drawRect(fallback)

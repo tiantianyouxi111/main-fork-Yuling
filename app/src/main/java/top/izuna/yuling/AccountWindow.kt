@@ -147,11 +147,12 @@ internal fun AccountContents(
     }
 
     // Active source summary header.
+    val phone = LocalDeviceLayout.current == DeviceLayout.PHONE
     Column(
         Modifier.fillMaxWidth()
-            .background(accountSurface(dark), RoundedCornerShape(20.dp))
-            .padding(18.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .background(accountSurface(dark), RoundedCornerShape(if (phone) 18.dp else 20.dp))
+            .padding(if (phone) 14.dp else 18.dp),
+        verticalArrangement = Arrangement.spacedBy(if (phone) 10.dp else 12.dp),
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,

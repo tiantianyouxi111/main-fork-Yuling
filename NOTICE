@@ -1,4 +1,4 @@
-屿灵（Yuling）
+folia-xinxin（早期名：屿灵 / Yuling）
 Copyright (C) 2026 Yuling contributors
 
 本作品是 Folia-rust-android 的修改版本，依据 GNU Affero General Public License v3.0 分发。
@@ -10,13 +10,13 @@ Copyright (C) 2026 Yuling contributors
   许可证：GNU Affero General Public License v3.0
 
 修改声明（AGPL-3.0 第 5(a) 条要求的显著通知）：
-  修改日期：2026-12-09
+  修改日期：2026-12-09、2026-12-25
   修改内容：
     1. 应用更名为「屿灵」，applicationId 改为 top.izuna.Yuling，替换应用图标；
        Kotlin 包命名空间与 uniffi 绑定包统一改为 top.izuna.yuling，不再使用上游
        命名空间；Rust 侧 JNI 导出符号同步改为 Java_top_izuna_yuling_*；
        Rust crate 目录名（crates/folia-*）保留为内部模块标识。
-       源码中面向用户的品牌文案改为屿灵。
+       2026-12-25 起对外品牌统一为 folia-xinxin，Release 变体不再带 .debug 包名。
     2. 移除波点音乐（bodian）与汽水音乐（qishui）在线音源：
        删除 crates/folia-omni/src/providers/{bodian,qishui}，
        从 Cargo feature、平台注册表与分页辅助中移除对应项。
@@ -24,8 +24,11 @@ Copyright (C) 2026 Yuling contributors
     4. 重做设置-关于页，新增应用内更新下载与安装流程（YulingUpdater）。
     5. 默认下载目录改为 Music/Yuling。
     6. 调整封面解码尺寸、主页刷新频率等性能参数；未删减动画效果。
-    7. 应用内更新地址改为构建参数 YULING_UPDATE_SOURCE 注入（默认空），
-       并移除上游的签名自动更新通道（UpdateManager），不再请求上游更新域名。
+    7. 应用内更新固定读取自有 GitHub Releases（tiantianyouxi111/main-fork-Yuling），
+       使用国内镜像回退并校验包名、版本号与签名证书；
+       移除上游的签名自动更新通道（UpdateManager），不再请求上游更新域名。
+    8. 新增液态玻璃控件（设置栏目、分段胶囊、搜索面板、全屏进度条、悬浮播放条）、
+       手机/平板双布局、网格与 Bravais 墙面资料库模式、独立网格合集页与搜索历史。
 
 本修改版本不隶属、未获上游作者背书，也不使用上游名称或图标作为自身品牌。
 完整源码即本仓库；任何分发须附带本 NOTICE 与 LICENSE。

@@ -137,6 +137,8 @@ class MainActivity : ComponentActivity() {
         val app = FoliaApp.from(this)
         app.inForeground = true
         app.floatingLyrics?.sync()
+        // 从“允许安装未知应用”设置页返回时，自动继续调起更新安装器。
+        YulingUpdater.onHostResume(this)
         applyPeakRefreshRate()
         // 回到前台把常亮重新按上：窗口在后台被回收重建后，flag 不一定还在。
         applyKeepScreenOn(app.displaySettings.keepScreenOn)
@@ -311,6 +313,14 @@ private fun FoliaScreen(bridge: FoliaBridge, resumeEpoch: Int) {
         }
     }
     FoliaTheme(bridge,dark,shell.playback) {
+    // 尚未选择过设备布局：进入 App 后弹出「手机 / 平板」选择；选定即持久化，可在设置里改。
+    val profileSettings = app.displaySettings
+    if (profileSettings.deviceProfile.isBlank()) {
+        DeviceProfileDialog(dark) { mode ->
+            profileSettings.updateDeviceProfile(mode)
+            app.appearanceVersion++
+        }
+    }
     val playerFrost=rememberFrostBackdrop()
     val bubbleLyrics = rememberBubbleLyrics()
     val playerProgress=remember(route) { androidx.compose.runtime.mutableFloatStateOf(0f) }

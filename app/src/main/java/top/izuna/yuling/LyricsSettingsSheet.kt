@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -39,33 +40,50 @@ internal fun LyricsSettingsSheet(
     onDismiss: () -> Unit,
 ) {
     val ink = sceneInk(dark)
-    val settings = FoliaApp.from(LocalContext.current).monetPreferences
+    val app = FoliaApp.from(LocalContext.current)
+    app.appearanceVersion
+    val settings = app.monetPreferences
+    val liquidEnabled = app.displaySettings.liquidGlassEnabled
+    val phone = LocalDeviceLayout.current == DeviceLayout.PHONE
+    val sheetRadius = if (phone) 24.dp else 28.dp
+    val glassRadius = with(LocalDensity.current) { sheetRadius.toPx() }
     BackHandler(onBack = onDismiss)
     val surfaceBg = if (frost != null) {
-        Modifier.frostedBackdrop(frost, dark)
+        Modifier.frostedBackdrop(frost, dark, lens = liquidEnabled, cornerRadiusPx = glassRadius)
     } else {
         Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh)
     }
     val borderStroke = if (dark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.08f)
     Box(
         Modifier.fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.34f))
+            .background(Color.Black.copy(alpha = 0.18f))
             .pointerInput(Unit) { detectTapGestures { onDismiss() } }
             .windowInsetsPadding(WindowInsets.safeDrawing)
             .imePadding()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        contentAlignment = Alignment.CenterStart,
+            .padding(horizontal = if (phone) 8.dp else 16.dp, vertical = if (phone) 8.dp else 12.dp),
+        contentAlignment = if (phone) Alignment.BottomCenter else Alignment.CenterStart,
     ) {
-        Column(
-            Modifier.widthIn(max = 340.dp)
+        Box(
+            Modifier.widthIn(max = if (phone) 520.dp else 340.dp)
                 .fillMaxWidth()
-                .fillMaxHeight()
-                .clip(RoundedCornerShape(28.dp))
+                .then(if (phone) Modifier.fillMaxHeight(0.88f) else Modifier.fillMaxHeight())
+                .clip(RoundedCornerShape(sheetRadius))
                 .then(surfaceBg)
-                .border(1.dp, borderStroke, RoundedCornerShape(28.dp))
-                .pointerInput(Unit) { detectTapGestures { } }
-                .padding(horizontal = 20.dp, vertical = 18.dp),
+                .then(if (liquidEnabled) Modifier else Modifier.border(1.dp, borderStroke, RoundedCornerShape(sheetRadius)))
+                .pointerInput(Unit) { detectTapGestures { } },
         ) {
+            if (liquidEnabled) {
+                Box(Modifier.matchParentSize().liquidGlassSurface(
+                    enabled = true,
+                    dark = dark,
+                    cornerRadiusPx = glassRadius,
+                    seed = 5.4f,
+                ))
+                Box(Modifier.matchParentSize().liquidGlassFinish(dark, glassRadius))
+            }
+            Column(
+                Modifier.fillMaxSize().padding(horizontal = if (phone) 16.dp else 20.dp, vertical = if (phone) 14.dp else 18.dp),
+            ) {
             Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -104,6 +122,7 @@ internal fun LyricsSettingsSheet(
             ) {
                 LyricsSettingsContent(settings = settings, onClose = onDismiss)
                 Spacer(Modifier.height(4.dp))
+            }
             }
         }
     }

@@ -164,9 +164,8 @@ mod tests {
         let mut plain = Bass::new(48000, 2, 1.0).unwrap();
         let mut quiet = Bass::new(48000, 2, h).unwrap();
         let n = 48000;
-        let mut dry: Vec<f32> = (0..n * 2)
-            .map(|i| ((i / 2) as f32 * std::f32::consts::TAU * 70. / 48000.).sin() * 0.05)
-            .collect();
+        let mut dry: Vec<f32> =
+            (0..n * 2).map(|i| ((i / 2) as f32 * std::f32::consts::TAU * 70. / 48000.).sin() * 0.05).collect();
         let mut a = dry.clone();
         let mut b: Vec<f32> = dry.iter().map(|v| v * h).collect();
         plain.process(&mut a, 2, true);

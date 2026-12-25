@@ -89,9 +89,7 @@ impl Cache {
     fn rainbow_raster(&self, text: &str, px: f32, scene: &Scene<'_>, offset: usize) -> Option<Raster> {
         let bg = scene.theme.background;
         let luminance = 0.2126 * f32::from(bg.r) + 0.7152 * f32::from(bg.g) + 0.0722 * f32::from(bg.b);
-        let key = 0x8000_0000u32
-            | ((luminance > 150.0) as u32) << 30
-            | (offset as u32 % rainbow::PALETTE.len() as u32);
+        let key = 0x8000_0000u32 | ((luminance > 150.0) as u32) << 30 | (offset as u32 % rainbow::PALETTE.len() as u32);
         let px_bits = px.to_bits();
         {
             let cache = self.rasters.borrow();
@@ -102,10 +100,8 @@ impl Cache {
                 return Some(raster.clone());
             }
         }
-        let colors: Vec<iced_core::Color> = rainbow::cycle(scene, offset)
-            .into_iter()
-            .map(|c| iced_core::Color::from_rgb8(c.r, c.g, c.b))
-            .collect();
+        let colors: Vec<iced_core::Color> =
+            rainbow::cycle(scene, offset).into_iter().map(|c| iced_core::Color::from_rgb8(c.r, c.g, c.b)).collect();
         let raster = raster_rainbow_line(text, px, &colors)?;
         let mut cache = self.rasters.borrow_mut();
         if cache.len() >= 96 {
@@ -188,7 +184,7 @@ pub fn draw(scene: &Scene<'_>, cache: &mut Cache, frame: &mut Frame, size: Size)
     let lift = (scene.time * 2.3).sin() * (3.0 + motion_energy * 8.0);
     frame.with_save(|frame| {
         scale_around(frame, origin, line_scale, 0.0);
-        let px = (font_px(size.width, line.text.chars().count(), line.words.len().max(1), scale) as f64
+        let px = (font_px(size.width, size.height, line.text.chars().count(), line.words.len().max(1), scale) as f64
             * layout.font_scale) as f32;
         for bucket in &mut cache.order {
             bucket.clear();
@@ -213,7 +209,6 @@ pub fn draw(scene: &Scene<'_>, cache: &mut Cache, frame: &mut Frame, size: Size)
                     line_start: line.start,
                     font_px: px,
                     motion_amount: envelopes::MOTION,
-                    glow: envelopes::GLOW,
                     energy,
                     motion_energy,
                     index: placement_index,
@@ -255,7 +250,6 @@ struct Paint<'a> {
     line_start: f64,
     font_px: f32,
     motion_amount: f64,
-    glow: f64,
     energy: f64,
     motion_energy: f64,
     index: usize,
@@ -274,7 +268,6 @@ fn paint(frame: &mut Frame, placement: &Placement, paint: &Paint<'_>) {
         line_start,
         font_px,
         motion_amount,
-        glow,
         energy,
         motion_energy,
         index,
@@ -319,15 +312,14 @@ fn paint(frame: &mut Frame, placement: &Placement, paint: &Paint<'_>) {
             let radius = placement.width.max(placement.height) as f32 * (0.55 + 0.45 * progress);
             frame.stroke(
                 &Path::circle(Point::ORIGIN, radius),
-                Stroke::default()
-                    .with_width(1.2)
-                    .with_color(color(scene.theme.accent, (0.45 * (1.0 - f64::from(progress)) * posed.alpha * opacity) as f32)),
+                Stroke::default().with_width(1.2).with_color(color(
+                    scene.theme.accent,
+                    (0.45 * (1.0 - f64::from(progress)) * posed.alpha * opacity) as f32,
+                )),
             );
         }
-        let placement_rainbow_offset = rainbow_offset
-            .map(|offset| (offset + placement.visible_start) % rainbow::PALETTE.len());
-        let glow_tint = placement_rainbow_offset.map(|offset| rainbow::color_at(scene, offset, 0));
-        paint_glow(frame, scene, placement, posed.glow * opacity, font_px, (glow, 1.0 + energy * 0.22), glow_tint);
+        let placement_rainbow_offset =
+            rainbow_offset.map(|offset| (offset + placement.visible_start) % rainbow::PALETTE.len());
         let alpha = (posed.alpha * opacity) as f32;
         if let Some(offset) = placement_rainbow_offset {
             // Rainbow mode: each grapheme keeps its own hue; timing still controls fade, glow,
@@ -359,34 +351,6 @@ fn paint(frame: &mut Frame, placement: &Placement, paint: &Paint<'_>) {
             }
         }
     });
-}
-
-fn paint_glow(
-    frame: &mut Frame,
-    scene: &Scene<'_>,
-    placement: &Placement,
-    glow: f64,
-    font_px: f32,
-    glow_scale: (f64, f64),
-    tint_hint: Option<folia_core::Rgb>,
-) {
-    let (glow_scale, blur) = glow_scale;
-    if glow <= 0.02 {
-        return;
-    }
-    // One scaled halo per active word. The desktop version splits Latin glyphs into text-shadow
-    // spans; a single canvas text pass gives the same soft halo without N paragraph layouts.
-    let tint = color(tint_hint.unwrap_or(scene.theme.accent), 1.0);
-    let spread = (1.08 * blur) as f32;
-    frame.with_save(|frame| {
-        frame.scale(spread);
-        fill(frame, &placement.text, 0.0, fade(tint, glow * 0.55 * glow_scale), font_px);
-    });
-}
-
-fn fade(mut tint: iced_core::Color, alpha: f64) -> iced_core::Color {
-    tint.a = (alpha as f32).clamp(0.0, 1.0);
-    tint
 }
 
 fn fill(frame: &mut Frame, text: &str, x: f32, color: iced_core::Color, font_px: f32) {

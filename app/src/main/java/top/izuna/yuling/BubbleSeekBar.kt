@@ -18,6 +18,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.semantics.*
@@ -57,11 +59,13 @@ internal fun BubbleSeekBar(playback: PlaybackSnapshot, enabled: Boolean, frost: 
     val pressure = rustTravel(if (pressed) 1f else 0f, 24.0)
     val gate = LocalGripGate.current
     val dark = LocalFoliaDark.current
+    val liquidEnabled = FoliaApp.from(LocalContext.current).displaySettings.liquidGlassEnabled
+    val glassRadius = with(LocalDensity.current) { SeekHeight.toPx() / 2f }
     val ink = MaterialTheme.colorScheme.onSurface
     Box(modifier.height(SeekHeight).graphicsLayer {
         scaleX = 1f + .012f*pressure.floatValue
         scaleY = 1f + .09f*pressure.floatValue
-    }.clip(CircleShape).frostedBackdrop(frost,dark).semantics {
+    }.clip(CircleShape).frostedBackdrop(frost, dark, lens = liquidEnabled, cornerRadiusPx = glassRadius).semantics {
         contentDescription = "播放进度"
         stateDescription = "$elapsed，剩余 ${remaining.drop(1)}"
         progressBarRangeInfo = ProgressBarRangeInfo(preview ?: pending ?: live,0f..1f)
@@ -106,6 +110,15 @@ internal fun BubbleSeekBar(playback: PlaybackSnapshot, enabled: Boolean, frost: 
             }
         }
     }) {
+        if (liquidEnabled) {
+            Box(Modifier.matchParentSize().liquidGlassSurface(
+                enabled = true,
+                dark = dark,
+                cornerRadiusPx = glassRadius,
+                seed = 4.6f,
+            ))
+            Box(Modifier.matchParentSize().liquidGlassFinish(dark = dark, cornerRadiusPx = glassRadius))
+        }
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
             Row(Modifier.fillMaxSize().padding(horizontal = 14.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),

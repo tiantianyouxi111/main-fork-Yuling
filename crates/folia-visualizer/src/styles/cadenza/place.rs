@@ -82,12 +82,21 @@ struct Spot {
     bottom: f64,
 }
 
-pub fn font_px(viewport_width: f32, grapheme_count: usize, word_count: usize, lyrics_scale: f32) -> f32 {
+pub fn font_px(
+    viewport_width: f32,
+    viewport_height: f32,
+    grapheme_count: usize,
+    word_count: usize,
+    lyrics_scale: f32,
+) -> f32 {
     let width_base = (viewport_width * 0.086).clamp(34.0, 94.0);
     let length_penalty = if grapheme_count > 12 { ((grapheme_count - 12) as f32 * 1.8).min(34.0) } else { 0.0 };
     let density = if word_count > 7 { ((word_count - 7) as f32 * 1.5).min(18.0) } else { 0.0 };
     let chosen = (width_base - length_penalty - density).clamp(28.0, 104.0);
-    (chosen * FONT_SCALE * lyrics_scale).clamp(24.0, 132.0)
+    // Short landscape stages cannot fit a dozen full-size scattered glyphs without collisions;
+    // cap the glyph height against the viewport so the collision field retains free slots.
+    let height_capped = chosen.min((viewport_height * 0.13).clamp(26.0, 132.0));
+    (height_capped * FONT_SCALE * lyrics_scale).clamp(24.0, 132.0)
 }
 
 pub fn layout(
@@ -102,30 +111,67 @@ pub fn layout(
     if chars.is_empty() || width <= 0.0 || height <= 0.0 {
         return (Vec::new(), 1.0);
     }
-    let px = font_px(width, chars.len(), line.words.len().max(1), lyrics_scale);
-    let widths = measure_widths(&chars, px);
-    let limit = max_width(width, chars.len(), width_ratio);
-    let rows = wrap(&chars, &widths, limit);
+    let base_px = font_px(width, height, chars.len(), line.words.len().max(1), lyrics_scale);
     let ranges = word_ranges(line, &chars);
-    let fragments = fragments(&chars, &widths, &rows, &ranges);
-    let mut placements = scatter(line, &fragments, px, limit, intensity);
-    // Short landscape windows (phone landscape, small cards) would otherwise push the
-    // outer fragments past the top/bottom edge. Compress the whole cloud uniformly around
-    // the origin, including the glyph slots, so the painting stays consistent with the font.
-    let factor = cloud_fit(&placements, width, height);
-    if factor < 1.0 {
-        let f = factor as f32;
-        for placement in &mut placements {
-            placement.x *= factor;
-            placement.y *= factor;
-            placement.width *= factor;
-            placement.height *= factor;
-            for glyph in &mut placement.glyphs {
-                glyph.offset *= f;
+    // Rare dense cases (very short landscape stages, long lines) can still fragment the search
+    // field so a late word has no free slot. Retry the layout with a slightly smaller glyph scale
+    // until every pair of rendered glyph boxes is clear; the scale is folded into the returned
+    // font factor so paint() stays in sync with the placement geometry.
+    let mut density = 1.0_f32;
+    loop {
+        let px = base_px * density;
+        let widths = measure_widths(&chars, px);
+        let limit = max_width(width, chars.len(), width_ratio);
+        let rows = wrap(&chars, &widths, limit);
+        let fragments = fragments(&chars, &widths, &rows, &ranges);
+        let mut placements = scatter(line, &fragments, px, limit, intensity, height);
+        // Short landscape windows (phone landscape, small cards) would otherwise push the
+        // outer fragments past the top/bottom edge. Compress the whole cloud uniformly around
+        // the origin, including the glyph slots, so the painting stays consistent with the font.
+        let factor = cloud_fit(&placements, width, height);
+        if factor < 1.0 {
+            let f = factor as f32;
+            for placement in &mut placements {
+                placement.x *= factor;
+                placement.y *= factor;
+                placement.width *= factor;
+                placement.height *= factor;
+                for glyph in &mut placement.glyphs {
+                    glyph.offset *= f;
+                }
+            }
+        }
+        if !has_visual_overlap(&placements) || density <= 0.45 {
+            return (placements, factor * f64::from(density));
+        }
+        density *= 0.88;
+    }
+}
+
+// Mirrors paint()'s anchored, Active-scaled glyph box to verify the finished cloud is clear.
+fn has_visual_overlap(placements: &[Placement]) -> bool {
+    let boxes: Vec<(f64, f64, f64, f64)> = placements
+        .iter()
+        .map(|p| {
+            let cx = p.x + p.width / 2.0;
+            let cy = p.y - p.height * 0.42;
+            let hw = p.width * p.scale * 1.3 / 2.0;
+            let hh = p.height * 1.3 / 0.95 / 2.0;
+            (cx - hw, cy - hh, cx + hw, cy + hh)
+        })
+        .collect();
+    for i in 0..boxes.len() {
+        for j in (i + 1)..boxes.len() {
+            let a = boxes[i];
+            let b = boxes[j];
+            let w = a.2.min(b.2) - a.0.max(b.0);
+            let h = a.3.min(b.3) - a.1.max(b.1);
+            if w > 1.0 && h > 1.0 {
+                return true;
             }
         }
     }
-    (placements, factor)
+    false
 }
 
 fn cloud_fit(placements: &[Placement], width: f32, height: f32) -> f64 {
@@ -246,13 +292,7 @@ fn word_ranges(line: &Line, chars: &[String]) -> Vec<Range> {
     let weights: Vec<usize> = line
         .words
         .iter()
-        .map(|word| {
-            envelopes::graphemes(&word.text)
-                .iter()
-                .filter(|grapheme| !is_space(grapheme))
-                .count()
-                .max(1)
-        })
+        .map(|word| envelopes::graphemes(&word.text).iter().filter(|grapheme| !is_space(grapheme)).count().max(1))
         .collect();
     let mut cursor = 0usize;
     let mut ranges = Vec::with_capacity(line.words.len());
@@ -268,16 +308,20 @@ fn word_ranges(line: &Line, chars: &[String]) -> Vec<Range> {
             let start = cursor.min(chars.len());
             let remaining = chars.len() - start;
             let rest_weight: usize = weights[index..].iter().sum::<usize>().max(1);
-            let want = if remaining == 0 {
-                0
-            } else {
-                ((remaining * weights[index] + rest_weight / 2) / rest_weight).max(1)
-            };
+            let want =
+                if remaining == 0 { 0 } else { ((remaining * weights[index] + rest_weight / 2) / rest_weight).max(1) };
             let end = (start + want).min(chars.len());
             cursor = end;
             (start, end)
         };
-        ranges.push(Range { index, start, end, word_start: word.start, word_end: word.end, word_text: word.text.clone() });
+        ranges.push(Range {
+            index,
+            start,
+            end,
+            word_start: word.start,
+            word_end: word.end,
+            word_text: word.text.clone(),
+        });
     }
     // Cover any trailing graphemes left after the final word so no lyric character disappears.
     if !chars.is_empty() {
@@ -298,7 +342,8 @@ fn find_sequence(chars: &[String], target: &[String], from: usize) -> Option<(us
         return None;
     }
     if target.len() <= chars.len().saturating_sub(from)
-        && let Some(index) = (from..=chars.len() - target.len()).find(|&index| chars[index..index + target.len()] == *target)
+        && let Some(index) =
+            (from..=chars.len() - target.len()).find(|&index| chars[index..index + target.len()] == *target)
     {
         return Some((index, index + target.len()));
     }
@@ -403,6 +448,7 @@ fn scatter(
     font_px: f32,
     max_width: f32,
     intensity: AnimationIntensity,
+    viewport_height: f32,
 ) -> Vec<Placement> {
     let line_height = (f64::from(font_px) * if envelopes::is_cjk_text(&line.text) { 1.22 } else { 1.1 }).round();
     let total_height = (fragments.iter().map(|f| f.line_index).max().unwrap_or(0) + 1) as f64 * line_height;
@@ -419,7 +465,8 @@ fn scatter(
     let mut occupied = Vec::new();
     let mut placed = Vec::with_capacity(plans.len());
     for plan in &plans {
-        let (x, y) = choose_spot(plan, fragments, &hero, max_width, total_height, line_height, &occupied);
+        let (x, y) =
+            choose_spot(plan, fragments, &hero, max_width, total_height, line_height, viewport_height, &occupied);
         occupied.push(rect(x, y, plan));
         placed.push(finish(line, &fragments[plan.fragment], plan, x, y, font_px, intensity));
     }
@@ -477,6 +524,12 @@ fn build_plans(
             let width = (fragment.end_x - fragment.start_x).max(f64::from(font_px) * 0.18);
             let scale = if weight > 1.0 { base_scale * weight } else { base_scale };
             let height = f64::from(font_px) * scale * 0.95;
+            // Reserve room for the word's largest animated pose (Active scales every word by
+            // 1.3, the hero word more) plus a little rotation/glow. Using the resting scale here
+            // let neighbouring words collide as soon as one of them became active.
+            let active_scale = scale * 1.3;
+            let collision_width = width * active_scale * if weight > 1.0 { 1.16 } else { 1.10 };
+            let collision_height = f64::from(font_px) * active_scale * if weight > 1.0 { 1.12 } else { 1.06 };
             let line_left = -sum_row_width(fragments, fragment.line_index) / 2.0;
             Plan {
                 fragment: index,
@@ -487,8 +540,8 @@ fn build_plans(
                 width,
                 height,
                 scale,
-                collision_width: width * scale * if weight > 1.0 { 1.48 } else { 1.26 },
-                collision_height: height * if weight > 1.0 { 1.36 } else { 1.24 },
+                collision_width,
+                collision_height,
                 padding: margin + if weight > 1.0 { 10.0 } else { 2.0 },
                 step: 10.0_f64.max((f64::from(font_px) * 0.14).round()),
             }
@@ -526,6 +579,7 @@ fn choose_spot(
     max_width: f32,
     total_height: f64,
     line_height: f64,
+    viewport_height: f32,
     occupied: &[Spot],
 ) -> (f64, f64) {
     let fragment = &fragments[plan.fragment];
@@ -536,7 +590,7 @@ fn choose_spot(
     {
         push_from_hero(&mut preferred_x, &mut preferred_y, plan, fragment.line_index, hero);
     }
-    let field = Field { has_hero: hero.is_some(), max_width, total_height, line_height };
+    let field = Field { has_hero: hero.is_some(), max_width, line_height, height: f64::from(viewport_height) };
     search(plan, preferred_x, preferred_y, &field, occupied)
 }
 
@@ -560,44 +614,64 @@ fn push_from_hero(x: &mut f64, y: &mut f64, plan: &Plan, line_index: usize, hero
 struct Field {
     has_hero: bool,
     max_width: f32,
-    total_height: f64,
     line_height: f64,
+    height: f64,
 }
 
 fn search(plan: &Plan, preferred_x: f64, preferred_y: f64, field: &Field, occupied: &[Spot]) -> (f64, f64) {
-    let Field { has_hero, max_width, total_height, line_height } = *field;
+    let Field { has_hero, max_width, line_height, height } = *field;
+    let horizontal_min = -f64::from(max_width) / 2.0 - 72.0;
+    let horizontal_max = f64::from(max_width) / 2.0 + 72.0;
+    // Allow dense lines to use more of the stage vertically instead of squeezing into a band
+    // only a few rows tall. The preferred positions still start near the lyric rows, so short
+    // lines stay compact; the extra room is consumed only when nearby slots are full.
+    let vertical_min = -height * 0.33;
+    let vertical_max = height * 0.46;
+    // Collision rectangles are centred on the glyph's rendered anchor (x + width/2,
+    // y - height*0.42) so they cover the visible glyph symmetrically instead of sitting
+    // shifted upward and letting the lower half collide with neighbours.
+    let collision_left = plan.width / 2.0 - plan.collision_width / 2.0;
+    let collision_right = plan.width / 2.0 + plan.collision_width / 2.0;
+    let collision_top = -plan.height * 0.42 - plan.collision_height / 2.0;
+    let collision_bottom = -plan.height * 0.42 + plan.collision_height / 2.0;
+    // Keep the whole collision rectangle inside the search field before searching; pushing an
+    // ordinary word out of the hero's way could otherwise throw the preferred spot outside the
+    // field, where every sampled candidate was rejected and the overlapping preferred spot won.
+    let legal_x_min = horizontal_min - collision_left + plan.padding;
+    let legal_x_max = horizontal_max - collision_right - plan.padding;
+    let legal_y_min = vertical_min - collision_top + plan.padding;
+    let legal_y_max = vertical_max - collision_bottom - plan.padding;
+    if legal_x_min > legal_x_max || legal_y_min > legal_y_max {
+        return (
+            preferred_x.clamp(legal_x_min.min(legal_x_max), legal_x_max.max(legal_x_min)),
+            preferred_y.clamp(legal_y_min.min(legal_y_max), legal_y_max.max(legal_y_min)),
+        );
+    }
+    let preferred_x = preferred_x.clamp(legal_x_min, legal_x_max);
+    let preferred_y = preferred_y.clamp(legal_y_min, legal_y_max);
     let max_radius = if plan.emphasis > 1.0 {
         20.0_f64.max(line_height * 0.5)
     } else {
         (line_height * 2.2).max(plan.collision_width * 0.75).max(56.0)
     };
-    let horizontal_min = -f64::from(max_width) / 2.0 - 72.0;
-    let horizontal_max = f64::from(max_width) / 2.0 + 72.0;
-    let vertical_min = -(total_height * 0.9).max(line_height * 1.6);
-    let vertical_max = (total_height * 0.9).max(line_height * 1.45);
     let base_angle =
         if has_hero && plan.emphasis <= 1.0 { preferred_y.atan2(preferred_x + plan.width / 2.0) } else { 0.0 };
     let mut best = (preferred_x, preferred_y, f64::INFINITY);
     let mut radius = 0.0;
     while radius <= max_radius {
-        let samples = sample_count(radius, plan.emphasis, plan.step);
+        let samples = sample_count(radius, plan.emphasis, plan.step).min(32);
         for sample in 0..samples {
             let (dx, dy) = offset(radius, sample, samples, base_angle, plan.emphasis);
-            let spot = rect(preferred_x + dx, preferred_y + dy, plan);
-            if spot.left < horizontal_min
-                || spot.right > horizontal_max
-                || spot.top < vertical_min
-                || spot.bottom > vertical_max
-            {
-                continue;
-            }
+            let x = (preferred_x + dx).clamp(legal_x_min, legal_x_max);
+            let y = (preferred_y + dy).clamp(legal_y_min, legal_y_max);
+            let spot = rect(x, y, plan);
             let area: f64 = occupied.iter().map(|held| overlap(&spot, held)).sum();
-            let score = area * 2.2 + dx.hypot(dy);
+            let score = area * 2.2 + (x - preferred_x).hypot(y - preferred_y);
             if score < best.2 {
-                best = (preferred_x + dx, preferred_y + dy, score);
+                best = (x, y, score);
             }
             if area == 0.0 {
-                return (preferred_x + dx, preferred_y + dy);
+                return (x, y);
             }
         }
         if radius == 0.0 {
@@ -605,6 +679,32 @@ fn search(plan: &Plan, preferred_x: f64, preferred_y: f64, field: &Field, occupi
         } else {
             radius += plan.step;
         }
+    }
+    // Dense lines (rap, long CJK lines, narrow phones) can fill every ring around the preferred
+    // spot. Sweep the legal field on a fine grid and take the nearest free slot rather than
+    // returning an overlapping spot; layout is cached per line, so this does not run per frame.
+    let step = (plan.collision_width.min(plan.collision_height) * 0.24).clamp(5.0, 16.0);
+    let columns = (((legal_x_max - legal_x_min) / step).floor() as usize) + 1;
+    let rows = (((legal_y_max - legal_y_min) / step).floor() as usize) + 1;
+    let mut nearest_free: Option<(f64, f64, f64)> = None;
+    for row in 0..rows {
+        let y = (legal_y_min + row as f64 * step).min(legal_y_max);
+        for column in 0..columns {
+            let x = (legal_x_min + column as f64 * step).min(legal_x_max);
+            let spot = rect(x, y, plan);
+            let area: f64 = occupied.iter().map(|held| overlap(&spot, held)).sum();
+            let distance = (x - preferred_x).hypot(y - preferred_y);
+            let score = area * 2.2 + distance;
+            if score < best.2 {
+                best = (x, y, score);
+            }
+            if area == 0.0 && nearest_free.is_none_or(|(_, _, held)| distance < held) {
+                nearest_free = Some((x, y, distance));
+            }
+        }
+    }
+    if let Some((x, y, _)) = nearest_free {
+        return (x, y);
     }
     (best.0, best.1)
 }
@@ -635,11 +735,13 @@ fn overlap(a: &Spot, b: &Spot) -> f64 {
 }
 
 fn rect(x: f64, y: f64, plan: &Plan) -> Spot {
+    let center_x = x + plan.width / 2.0;
+    let center_y = y - plan.height * 0.42;
     Spot {
-        left: x - plan.padding,
-        top: y - plan.collision_height - plan.padding,
-        right: x + plan.collision_width + plan.padding,
-        bottom: y + plan.padding,
+        left: center_x - plan.collision_width / 2.0 - plan.padding,
+        top: center_y - plan.collision_height / 2.0 - plan.padding,
+        right: center_x + plan.collision_width / 2.0 + plan.padding,
+        bottom: center_y + plan.collision_height / 2.0 + plan.padding,
     }
 }
 
@@ -712,4 +814,71 @@ fn glyphs(fragment: &Fragment, font_px: f32) -> Vec<Glyph> {
             glyph
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use folia_core::{AnimationIntensity, Word};
+
+    fn line(text: &str, words: &[&str]) -> Line {
+        let count = words.len();
+        let duration = 3.0;
+        let timed: Vec<Word> = words
+            .iter()
+            .enumerate()
+            .map(|(index, word)| Word {
+                text: (*word).to_string(),
+                start: 0.1 + index as f64 * duration / count as f64,
+                end: 0.1 + (index + 1) as f64 * duration / count as f64,
+            })
+            .collect();
+        Line { text: text.to_string(), start: 0.1, end: 3.1, words: timed, ..Line::default() }
+    }
+
+    fn visual_overlaps(placements: &[Placement]) -> usize {
+        let boxes: Vec<(f64, f64, f64, f64)> = placements
+            .iter()
+            .map(|p| {
+                let cx = p.x + p.width / 2.0;
+                let cy = p.y - p.height * 0.42;
+                let hw = p.width * p.scale * 1.3 / 2.0;
+                let hh = p.height * 1.3 / 0.95 / 2.0;
+                (cx - hw, cy - hh, cx + hw, cy + hh)
+            })
+            .collect();
+        let mut overlaps = 0;
+        for i in 0..boxes.len() {
+            for j in (i + 1)..boxes.len() {
+                let a = boxes[i];
+                let b = boxes[j];
+                if a.2.min(b.2) - a.0.max(b.0) > 0.5 && a.3.min(b.3) - a.1.max(b.1) > 0.5 {
+                    overlaps += 1;
+                }
+            }
+        }
+        overlaps
+    }
+
+    #[test]
+    fn layout_samples_do_not_overlap() {
+        let samples: Vec<(&str, Vec<&str>)> = vec![
+            ("我爱你", vec!["我", "爱", "你"]),
+            ("我爱你就像老鼠爱大米", vec!["我", "爱", "你", "就", "像", "老", "鼠", "爱", "大", "米"]),
+            (
+                "我们之间的距离总是那么遥远",
+                vec!["我", "们", "之", "间", "的", "距", "离", "总", "是", "那", "么", "遥", "远"],
+            ),
+            ("爱你不是因为你的美而已", vec!["爱", "你", "不", "是", "因", "为", "你", "的", "美", "而", "已"]),
+            ("I love you forever and ever and ever", vec!["I", "love", "you", "forever", "and", "ever", "and", "ever"]),
+        ];
+        for (text, words) in samples {
+            let lyric = line(text, &words);
+            for (w, h) in [(1080.0f32, 1920.0f32), (390.0, 844.0), (844.0, 390.0)] {
+                let (placements, factor) = layout(&lyric, w, h, 1.0, AnimationIntensity::Normal, 0.72);
+                assert!(factor >= 0.4, "unexpected cloud squeeze {factor} for {text} at {w}x{h}");
+                assert_eq!(visual_overlaps(&placements), 0, "overlap for {text} at {w}x{h}");
+            }
+        }
+    }
 }

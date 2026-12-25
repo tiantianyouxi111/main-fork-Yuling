@@ -7,10 +7,13 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.RectF;
 import android.graphics.RenderEffect;
 import android.graphics.RenderNode;
 import android.graphics.RecordingCanvas;
 import android.graphics.Shader.TileMode;
+import android.graphics.Typeface;
 import android.os.Process;
 import android.os.SystemClock;
 import android.os.Handler;
@@ -101,6 +104,102 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
    private static final int MONET_RAINBOW_FINISHED_COLOR = 0xFFFFFFFF;
    /** Waiting rows use a gentle alpha so light grey stays readable without turning heavy. */
    private static final float MONET_RAINBOW_STANDBY_ALPHA = 0.55F;
+
+   // Semantic focus-character accent and its burst of particles around the active lyric.
+   private static final int FOCUS_EFFECT_HEART = 0;
+   private static final int FOCUS_EFFECT_SPARKLE = 1;
+   private static final int FOCUS_EFFECT_NOTE = 2;
+   private static final int FOCUS_EFFECT_DROP = 3;
+   private static final int FOCUS_EFFECT_FIRE = 4;
+   private static final long FOCUS_EFFECT_LEAD_MS = 180L;
+   /** One keyword owns two seconds; several keywords in one line stack that duration. */
+   private static final long FOCUS_EFFECT_UNIT_MS = 2000L;
+   private static final long FOCUS_EFFECT_FADE_OUT_MS = 650L;
+   private static final long FOCUS_EFFECT_EMIT_TAIL_MS = 1050L;
+   private static final int FOCUS_HEART_BASE_PARTICLES = 28;
+   private static final int FOCUS_HEART_BASE_BIG = 8;
+   private static final int FOCUS_BASE_PARTICLES = 20;
+   private static final int FOCUS_BASE_BIG = 5;
+   private static final int FOCUS_MAX_PARTICLES = 96;
+   private static final String[] FOCUS_KEYWORDS = {
+         // English love / affection / romance words and phrases.
+         "i love you", "love you", "falling in love", "fall in love", "in love", "my love", "be mine",
+         "sweetheart", "sweet heart", "sweetie", "beloved", "darling", "lover", "lovers", "loving", "loved",
+         "loves", "love", "adore", "adored", "adoring", "lovely", "cherish", "romance", "romantic",
+         "passion", "passionate", "affection", "affectionate",
+         "devotion", "devoted", "tender", "tenderness", "kisses", "kissing", "kissed", "kiss",
+         "hearts", "heartbeat", "heartache", "heart", "soulmate", "valentine", "forever", "eternal",
+         "embrace", "cuddles", "cuddle", "hugging", "hugged", "hugs", "hug", "honey", "crush",
+         "flirt", "flirting", "intimacy", "intimate", "marry me",
+         // Japanese love words.
+         "愛してます", "愛してる", "愛している", "愛する", "愛しい", "愛おしい", "恋してる", "恋している",
+         "恋しい", "恋する", "恋愛", "恋人たち", "恋人", "恋", "大好き", "好き", "接吻", "キス", "ラブレター",
+         "ラブ", "ロマンチック", "ロマンス", "ハート", "抱きしめて", "抱きしめたい", "ハグ", "ぎゅっと",
+         "片思い", "両想い", "告白", "ときめき", "ときめく", "キュン", "永遠",
+         // Chinese love words.
+         "爱心", "愛心", "爱", "愛"
+   };
+   /** Effect kind per keyword; HEART is 0, so every entry defaults to the heart effect until
+    *  more keyword-specific effects are wired in later. */
+   private static final int[] FOCUS_KEYWORD_KINDS = new int[FOCUS_KEYWORDS.length];
+
+   private static final String[] FOCUS_ROMANCE_EN = {
+         "I love you", "You are my everything", "Forever and always", "My heart belongs to you",
+         "You are my sunshine", "Love you to the moon and back", "You complete me", "Always in my heart",
+         "I adore you", "You light up my world", "My one and only", "You are my destiny",
+         "Every heartbeat is yours", "I fell for you", "Lost in your eyes", "You make my heart smile",
+         "With you, I am home", "You are my dream come true", "My love never fades",
+         "Together is my favorite place", "Holding you feels like home", "You are the poetry in my heart",
+         "You own my heart", "I cherish every moment with you", "You are my favorite feeling",
+         "Until the stars fall from the sky", "You are the reason I believe in love",
+         "My heart beats only for you", "Love is you", "You are my forever", "I am yours, always",
+         "Nothing compares to you", "My soul whispers your name", "Endless love, endless you",
+         "With all my heart", "You are my home", "I choose you, every day",
+         "Sweetheart, you are my world", "Your love is my gravity", "Every love song is about you",
+         "Tenderly, forever yours", "Kiss me under the moonlight", "You are my happily ever after",
+         "Wherever you are is my home", "Love finds us again and again"
+   };
+   private static final String[] FOCUS_ROMANCE_ZH = {
+         "我爱你", "永远爱你", "你是我的一切", "此生只爱你", "心只为你跳动", "你是我心里的光",
+         "余生请多指教", "爱你如初", "你是我最温柔的偏爱", "执子之手，与子偕老",
+         "愿得一人心，白首不分离", "你是我的星辰大海", "我的心永远属于你", "爱你到永远",
+         "有你在就是家", "与你共度余生", "你是我最美的遇见", "满心满眼都是你", "爱你没有期限",
+         "愿与你岁岁年年", "心之所向，皆是你", "一见到你就心动", "你是我全部的浪漫",
+         "世界很大，我只爱你", "陪伴是最长情的告白"
+   };
+   private static final String[] FOCUS_ROMANCE_JA = {
+         "愛してる", "ずっと愛してる", "あなたが好き", "大好きだよ", "愛してるよ", "君のことが好き",
+         "ずっとそばにいて", "あなたは私のすべて", "心から愛してる", "運命の人", "あなたに恋してる",
+         "ずっと一緒にいよう", "愛は永遠に", "あなたのことが一番好き", "恋の始まり",
+         "私の心はあなたのもの", "月がきれいですね", "会いたいよ", "ずっと大切にする",
+         "あなたと歩む未来", "世界中で一番好き", "愛をありがとう", "何度でも恋に落ちる",
+         "あなたは私の光", "二人でいる時間が一番幸せ", "永遠の愛を誓う", "君に恋してる",
+         "愛してる、今日も明日も"
+   };
+   private static final String[] FOCUS_ROMANCE_PHRASES = buildRomancePhrases();
+   private static final Typeface[] FOCUS_ROMANCE_TYPEFACES = {
+         Typeface.create("serif", Typeface.ITALIC),
+         Typeface.create("serif", Typeface.BOLD_ITALIC),
+         Typeface.create("sans-serif", Typeface.NORMAL),
+         Typeface.create("sans-serif-light", Typeface.ITALIC),
+         Typeface.create("sans-serif-condensed", Typeface.BOLD_ITALIC),
+         Typeface.create("cursive", Typeface.NORMAL),
+         Typeface.create("cursive", Typeface.BOLD_ITALIC),
+         Typeface.create("monospace", Typeface.ITALIC)
+   };
+
+   private static String[] buildRomancePhrases() {
+      ArrayList<String> phrases = new ArrayList<>(FOCUS_ROMANCE_EN.length + FOCUS_ROMANCE_ZH.length + FOCUS_ROMANCE_JA.length);
+      Collections.addAll(phrases, FOCUS_ROMANCE_EN);
+      Collections.addAll(phrases, FOCUS_ROMANCE_ZH);
+      Collections.addAll(phrases, FOCUS_ROMANCE_JA);
+      return phrases.toArray(new String[0]);
+   }
+   private static final int[] FOCUS_HEART_COLORS = {0xFFFF4D8D, 0xFFFF7EB3, 0xFFFF2F6E, 0xFFFFA6C9, 0xFFFF6F91};
+   private static final int[] FOCUS_SPARKLE_COLORS = {0xFFFFD166, 0xFFFFE08A, 0xFFFFC03D, 0xFFFFF1B8};
+   private static final int[] FOCUS_NOTE_COLORS = {0xFF7FD3FF, 0xFF5CB8FF, 0xFFB6E5FF};
+   private static final int[] FOCUS_DROP_COLORS = {0xFF63C7FF, 0xFF8AD8FF, 0xFF3DA9F5};
+   private static final int[] FOCUS_FIRE_COLORS = {0xFFFF7A45, 0xFFFFA34D, 0xFFFF5E3A};
    private static final long KARAOKE_TERMINAL_SCAN_MS = 360L;
    private static final long KARAOKE_SCROLL_COLLAPSE_GAP_MAX_MS = KARAOKE_TERMINAL_SCAN_MS * 2L;
    private static final int KARAOKE_SCROLL_COLLAPSE_MAX_SKIPPED_SOURCES = 2;
@@ -366,6 +465,16 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
       this.rebuildForTextStyle();
    }
 
+   /** The sung line rests in the middle in rainbow mode, with finished lines kept above it. */
+   private boolean usesCenterAnchorRail() {
+      return this.centerAnchor || this.monetRainbowEnabled;
+   }
+
+   /** Rainbow mode snaps between centred lines instead of running a 920 ms track scroll. */
+   private boolean usesFixedCenterRainbowRail() {
+      return this.monetRainbowEnabled;
+   }
+
    /** Takes up what Settings → lyrics says now: the delay at once, size and weight by a rebuild. */
    private void applyLyricsStyle() {
       LyricsStyleStore store = this.lyricsStyleStore;
@@ -516,6 +625,26 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
    private int[] translationSourceByIndex;
    @NonNull
    private float[] translationRowProgress;
+   /** Last motion end already baked into the finished state of a trailing karaoke line. */
+   @NonNull
+   private long[] karaokeFinalizedMotionEndMs = new long[0];
+   @Nullable
+   private FocusSpec[] focusSpecs = new FocusSpec[0];
+   @NonNull
+   private boolean[] focusResolved = new boolean[0];
+   @Nullable
+   private LyricGlyphRun pulsedFocusRun = null;
+   @Nullable
+   private LyricFocusOverlayView focusOverlay;
+   private boolean focusOverlayWasActive;
+   private int lastFocusDirtyLeft;
+   private int lastFocusDirtyTop;
+   private int lastFocusDirtyRight;
+   private int lastFocusDirtyBottom;
+   private final Paint focusPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+   private final Paint focusTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+   private final Path focusPath = new Path();
+   private final RectF focusRect = new RectF();
    private long appliedFocusGeometrySignature;
    private long translationGeometryVersion;
    private int geometryRowHeight = -1, geometryWrapGap = -1;
@@ -836,8 +965,37 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
                   timeline = buildKaraokeTimelineWithTextShape(new long[]{times.get(0)},
                         new int[]{ends.get(0)}, new long[]{tokenEnd}, line.getText().codePoints().toArray());
                }
-               if (timeline != null) timeline.terminalEndMs = line.getEndMs();
-               lines.add(new TimedLine(line.getStartMs(), line.getText(), false, -1L, timeline));
+               if (timeline == null) {
+                  // Fallback for lines whose word stamps collapsed into one scan cell: never drop
+                  // the timeline, otherwise the whole line would jump straight to full colour the
+                  // moment it becomes active instead of being sung in.
+                  int codePointCount = line.getText() != null ? line.getText().codePointCount(0, line.getText().length()) : 0;
+                  if (codePointCount > 0) {
+                     long fallbackStart = Math.max(0L, line.getStartMs());
+                     long fallbackEnd = line.getEndMs();
+                     if (fallbackEnd <= fallbackStart) fallbackEnd = line.getLineEndMs();
+                     if (fallbackEnd <= fallbackStart) {
+                        fallbackEnd = fallbackStart + Math.max(900L, Math.min(6000L, codePointCount * 240L));
+                     }
+                     timeline = buildKaraokeTimelineWithTextShape(new long[]{fallbackStart},
+                           new int[]{codePointCount}, new long[]{fallbackEnd},
+                           line.getText().codePoints().toArray());
+                  }
+               }
+               if (timeline != null) {
+                  long lineEndMs = line.getLineEndMs();
+                  if (lineEndMs <= 0L) lineEndMs = line.getEndMs();
+                  timeline.terminalEndMs = lineEndMs;
+               }
+               // Stay on the previous line until the first word of the next line is actually
+               // sung. Song formats often stamp the line header a little before the vocal
+               // enters; activating on the header made the new row change colour too early.
+               long visualStartMs = line.getStartMs();
+               if (timeline != null && timeline.tokenTimeMs.length > 0
+                     && timeline.tokenTimeMs[0] > visualStartMs) {
+                  visualStartMs = timeline.tokenTimeMs[0];
+               }
+               lines.add(new TimedLine(visualStartMs, line.getText(), false, -1L, timeline));
                String translation = line.getTranslation();
                translations.add(translation);
                subtitles.add(timeline == null || TextUtils.isEmpty(translation) ? null
@@ -891,11 +1049,41 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
             && (!nextEnabled || java.util.Arrays.equals(this.monetRainbowPalette, palette))) {
          return;
       }
+      boolean fixedCenterBefore = this.monetRainbowEnabled;
       this.monetRainbowEnabled = nextEnabled;
       this.monetRainbowPalette = nextEnabled ? palette : null;
       this.monetRainbowBase = nextBase;
       this.monetRainbowPerChar = nextPerChar;
       this.refreshRowColors();
+      if (fixedCenterBefore != nextEnabled) {
+         this.applyMonetRainbowRailModeChange();
+      }
+   }
+
+   /**
+    * The rainbow lyric rail keeps the active line in the middle with finished lines above it.
+    * Switching the mode while rows are on screen has to recentre the rail immediately instead of
+    * leaving the rows at the old anchor or waiting for a scroll animation to finish.
+    */
+   private void applyMonetRainbowRailModeChange() {
+      if (this.rowBuildActive || this.rowHolders.isEmpty()) {
+         return;
+      }
+      if (this.monetRainbowEnabled) {
+         this.stopTrackAnimator();
+         this.clearRowLagAnimations();
+         this.clearSourceAlphaTransition();
+      }
+      this.appliedFocusGeometrySignature = Long.MIN_VALUE;
+      this.refreshRowAlphaState(this.resolveRenderPositionMs());
+      this.refreshRowContentPresentationScale();
+      if (!this.manualScrollActive) {
+         this.trackContainer.setTranslationY(this.resolveTrackTranslationY(this.resolveSettledSourceIndex()));
+      } else {
+         this.trackContainer.setTranslationY(this.clampTrackTranslationY(this.trackContainer.getTranslationY()));
+      }
+      this.refreshRowEdgeFadeState();
+      this.invalidate();
    }
 
    /** Default lyric text colour: pure white while Monet rainbow is on, theme ink otherwise. */
@@ -1299,6 +1487,9 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
       this.parsedForStage = parsed;
       if (this.stageLinesListener != null) this.stageLinesListener.run();
       this.timedLines.clear();
+      this.focusSpecs = new FocusSpec[0];
+      this.focusResolved = new boolean[0];
+      this.clearFocusOverlay();
       this.monetLineOrdinalsCache = null;
       this.timedNonLyricLines.clear();
       this.timedTranslations.clear();
@@ -1343,6 +1534,9 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
             this.clampTerminalEnd((KaraokeTimeline)this.timedTranslationTimelines.get(i), nextStartMs);
          }
       }
+
+      this.karaokeFinalizedMotionEndMs = new long[this.timedLines.size()];
+      java.util.Arrays.fill(this.karaokeFinalizedMotionEndMs, Long.MIN_VALUE);
 
       this.timedNonLyricLines.addAll(parsed.timedNonLyricLines);
       this.plainLines.addAll(parsed.plainLines);
@@ -3180,10 +3374,705 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
       int right = this.getWidth() - this.getPaddingRight();
       int bottom = this.getHeight() - this.getPaddingBottom();
       if (right > left && bottom > top) {
+         long renderPositionMs = this.resolveRenderPositionMs();
+         FocusAnchor focusAnchor = this.resolveFocusAnchor(this.resolveFocusSourceIndex(), renderPositionMs);
+         this.applyFocusGlyphPulse(focusAnchor, renderPositionMs);
          int save = canvas.save();
          canvas.clipRect(left, top, right, bottom);
          super.dispatchDraw(canvas);
          canvas.restoreToCount(save);
+      }
+   }
+
+   public void setFocusOverlayView(@Nullable LyricFocusOverlayView overlay) {
+      if (this.focusOverlay != overlay) {
+         LyricFocusOverlayView old = this.focusOverlay;
+         if (old != null && this.focusOverlayWasActive) {
+            old.postInvalidateOnAnimation(this.lastFocusDirtyLeft, this.lastFocusDirtyTop,
+                  this.lastFocusDirtyRight, this.lastFocusDirtyBottom);
+         }
+         this.focusOverlay = overlay;
+         this.focusOverlayWasActive = false;
+      }
+   }
+
+   private int resolveFocusSourceIndex() {
+      if (this.visualSourceIndex >= 0 && this.visualSourceIndex < this.timedLines.size()) {
+         return this.visualSourceIndex;
+      }
+      return this.activeSourceIndex;
+   }
+
+   private boolean hasActiveFocusEffectFrame(long renderPositionMs) {
+      int sourceIndex = this.resolveFocusSourceIndex();
+      FocusSpec spec = this.resolveFocusSpec(sourceIndex);
+      if (spec == null) {
+         return false;
+      }
+      long start = spec.startMs - FOCUS_EFFECT_LEAD_MS;
+      return renderPositionMs >= start && renderPositionMs <= spec.endMs;
+   }
+
+   @Nullable
+   private FocusSpec resolveFocusSpec(int sourceIndex) {
+      if (sourceIndex < 0 || sourceIndex >= this.timedLines.size()) {
+         return null;
+      }
+      if (this.focusSpecs == null || this.focusSpecs.length != this.timedLines.size()) {
+         this.focusSpecs = new FocusSpec[this.timedLines.size()];
+         this.focusResolved = new boolean[this.timedLines.size()];
+      }
+      if (!this.focusResolved[sourceIndex]) {
+         this.focusSpecs[sourceIndex] = this.buildFocusSpec(sourceIndex);
+         this.focusResolved[sourceIndex] = true;
+      }
+      return this.focusSpecs[sourceIndex];
+   }
+
+   @Nullable
+   private FocusSpec buildFocusSpec(int sourceIndex) {
+      TimedLine line = (TimedLine)this.timedLines.get(sourceIndex);
+      if (line.prepCountdown || TextUtils.isEmpty(line.text)) {
+         return null;
+      }
+      int[] codePoints = line.text.codePoints().toArray();
+      int[] keywordStarts = new int[codePoints.length];
+      int[] keywordAnchors = new int[codePoints.length];
+      int[] keywordKinds = new int[codePoints.length];
+      int keywordCount = 0;
+      boolean inParentheses = false;
+      for(int i = 0; i < codePoints.length; ) {
+         int cp = codePoints[i];
+         if (cp == '（' || cp == '(') {
+            inParentheses = true;
+            ++i;
+            continue;
+         }
+         if (cp == '）' || cp == ')') {
+            inParentheses = false;
+            ++i;
+            continue;
+         }
+         if (inParentheses) {
+            ++i;
+            continue;
+         }
+         int match = this.matchFocusKeyword(codePoints, i);
+         if (match == 0) {
+            ++i;
+            continue;
+         }
+         int kind = match >>> 8;
+         int length = match & 255;
+         int anchorOffset = 0;
+         if (isLatinWordChar(cp)) {
+            // For a Latin keyword rotate a letter near the middle, skipping spaces/punctuation
+            // in multi-word phrases such as "love you".
+            int center = length / 2;
+            if (center < length && isLatinWordChar(codePoints[i + center])) {
+               anchorOffset = center;
+            } else {
+               for(int distance = 1; distance < length; ++distance) {
+                  int left = center - distance;
+                  if (left >= 0 && isLatinWordChar(codePoints[i + left])) {
+                     anchorOffset = left;
+                     break;
+                  }
+                  int right = center + distance;
+                  if (right < length && isLatinWordChar(codePoints[i + right])) {
+                     anchorOffset = right;
+                     break;
+                  }
+               }
+            }
+         }
+         keywordStarts[keywordCount] = i;
+         keywordAnchors[keywordCount] = i + anchorOffset;
+         keywordKinds[keywordCount] = kind;
+         ++keywordCount;
+         i += Math.max(1, length);
+      }
+      // Lines without a semantic keyword stay untouched: ordinary lyrics and instrumental text
+      // should not get a stray ring or particles.
+      if (keywordCount == 0) {
+         return null;
+      }
+      int[] anchors = new int[keywordCount];
+      int[] kinds = new int[keywordCount];
+      System.arraycopy(keywordAnchors, 0, anchors, 0, keywordCount);
+      System.arraycopy(keywordKinds, 0, kinds, 0, keywordCount);
+      long[] starts = new long[keywordCount];
+      KaraokeTimeline timeline = line.karaokeTimeline;
+      long firstStart = Long.MAX_VALUE;
+      long lastStart = Long.MIN_VALUE;
+      for(int i = 0; i < keywordCount; ++i) {
+         long startMs = this.resolveFocusKeywordStartMs(line, timeline, keywordStarts[i]);
+         starts[i] = startMs;
+         if (startMs < firstStart) firstStart = startMs;
+         if (startMs > lastStart) lastStart = startMs;
+      }
+      // Stack one two-second unit per keyword: 2 keywords = 4s, 3 = 6s, and so on. If the
+      // keywords are spread unusually far apart, extend just enough to cover the last one.
+      long durationMs = FOCUS_EFFECT_UNIT_MS * keywordCount;
+      if (lastStart >= firstStart) {
+         durationMs = Math.max(durationMs, lastStart - firstStart + FOCUS_EFFECT_UNIT_MS);
+      }
+      int seed = (int)(line.timeMs * 31L) ^ (sourceIndex * 73856093) ^ (keywordStarts[0] * 19349663) ^ (keywordCount * 83492791);
+      return new FocusSpec(anchors, starts, kinds, firstStart, durationMs, seed);
+   }
+
+   private long resolveFocusKeywordStartMs(@NonNull TimedLine line, @Nullable KaraokeTimeline timeline, int codePointIndex) {
+      long startMs = line.timeMs;
+      if (timeline != null) {
+         int tokenCount = Math.min(timeline.tokenTimeMs.length, timeline.tokenStartCodePoint.length);
+         for(int token = 0; token < tokenCount; ++token) {
+            int tokenStart = timeline.tokenStartCodePoint[token];
+            int tokenEnd = token < timeline.tokenEndCodePoint.length ? timeline.tokenEndCodePoint[token] : tokenStart + 1;
+            if (codePointIndex >= tokenStart && codePointIndex < tokenEnd) {
+               startMs = timeline.tokenTimeMs[token];
+               break;
+            }
+         }
+      }
+      return Math.max(0L, startMs);
+   }
+
+   /**
+    * Returns (effectKind << 8) | matchedCodePointLength at the given code point, choosing the
+    * longest matching keyword. Latin keywords require word boundaries so "glove" does not fire
+    * for "love"; Chinese and Japanese keywords match directly.
+    */
+   private int matchFocusKeyword(@NonNull int[] codePoints, int start) {
+      int bestLength = 0;
+      int bestKind = 0;
+      int previous = start > 0 ? codePoints[start - 1] : 0;
+      boolean previousIsLatinWord = isLatinWordChar(previous);
+      for(int k = 0; k < FOCUS_KEYWORDS.length; ++k) {
+         String keyword = FOCUS_KEYWORDS[k];
+         int length = keyword.codePointCount(0, keyword.length());
+         if (length <= bestLength || start + length > codePoints.length) {
+            continue;
+         }
+         boolean latin = isAsciiLetter(keyword.codePointAt(0));
+         if (latin && previousIsLatinWord) {
+            continue;
+         }
+         boolean matches = true;
+         int keywordOffset = 0;
+         for(int j = 0; j < length; ++j) {
+            int keywordCodePoint = keyword.codePointAt(keywordOffset);
+            keywordOffset += Character.charCount(keywordCodePoint);
+            if (Character.toLowerCase(keywordCodePoint) != Character.toLowerCase(codePoints[start + j])) {
+               matches = false;
+               break;
+            }
+         }
+         if (!matches) {
+            continue;
+         }
+         if (latin && start + length < codePoints.length && isLatinWordChar(codePoints[start + length])) {
+            continue;
+         }
+         bestLength = length;
+         bestKind = FOCUS_KEYWORD_KINDS[k];
+      }
+      return bestLength == 0 ? 0 : (bestKind << 8) | bestLength;
+   }
+
+   private static boolean isAsciiLetter(int cp) {
+      return cp >= 'a' && cp <= 'z' || cp >= 'A' && cp <= 'Z';
+   }
+
+   private static boolean isLatinWordChar(int cp) {
+      return isAsciiLetter(cp) || cp >= '0' && cp <= '9';
+   }
+
+   @Nullable
+   private FocusAnchor resolveFocusAnchor(int sourceIndex, long renderPositionMs) {
+      FocusSpec spec = this.resolveFocusSpec(sourceIndex);
+      if (spec == null || sourceIndex < 0 || sourceIndex >= this.sourceGroups.size()) {
+         return null;
+      }
+      long windowStart = spec.startMs - FOCUS_EFFECT_LEAD_MS;
+      if (renderPositionMs < windowStart || renderPositionMs > spec.endMs) {
+         return null;
+      }
+      int activeIndex = 0;
+      for(int i = 0; i < spec.keywordCount; ++i) {
+         if (renderPositionMs + FOCUS_EFFECT_LEAD_MS >= spec.keywordStartMs[i]) {
+            activeIndex = i;
+         }
+      }
+      int activeCodePoint = spec.anchorCodePointIndices[activeIndex];
+      SourceGroup group = (SourceGroup)this.sourceGroups.get(sourceIndex);
+      if (group.prepCountdown) {
+         return null;
+      }
+      RowHolder targetHolder = null;
+      int localCodePoint = -1;
+      int firstRow = Math.max(0, group.firstMainRowIndex);
+      int lastRow = Math.min(this.rowHolders.size() - 1, group.firstMainRowIndex + group.mainRowCount - 1);
+      for(int rowIndex = firstRow; rowIndex <= lastRow; ++rowIndex) {
+         RowHolder holder = (RowHolder)this.rowHolders.get(rowIndex);
+         if (!holder.translation && !holder.prepCountdown && activeCodePoint >= holder.lineCodePointStart
+               && activeCodePoint < holder.lineCodePointStart + holder.lineCodePointCount) {
+            targetHolder = holder;
+            localCodePoint = activeCodePoint - holder.lineCodePointStart;
+            break;
+         }
+      }
+      if (targetHolder == null) {
+         return null;
+      }
+      CharRowFrame row = targetHolder.row;
+      float alpha = row.getAlpha() * row.presentationAlpha;
+      if (alpha <= 0.04F) {
+         return null;
+      }
+      LyricGlyphRun focusRun = null;
+      float localX = 0.0F;
+      float localY = row.getHeight() * 0.5F;
+      if (row.usingGlyphViews) {
+         int count = Math.min(row.visibleGlyphCount, row.charViews.size());
+         for(int i = 0; i < count; ++i) {
+            if (localCodePoint >= row.glyphCodePointStart[i]
+                  && localCodePoint < row.glyphCodePointStart[i] + row.glyphCodePointCount[i]) {
+               focusRun = row.charViews.get(i);
+               localX = (focusRun.getLeft() + focusRun.getRight()) * 0.5F;
+               localY = (focusRun.getTop() + focusRun.getBottom()) * 0.5F
+                     + focusRun.getTranslationY() + focusRun.getPresentationTranslationYPx();
+               break;
+            }
+         }
+      }
+      if (focusRun == null) {
+         if (localCodePoint < 0 || localCodePoint >= row.codePointLeftPx.length) {
+            return null;
+         }
+         localX = row.rowTextView.getLeft() + row.codePointLeftPx[localCodePoint] + row.codePointAdvancePx[localCodePoint] * 0.5F
+               + row.rowTextView.getEdgePaddingPx() * row.contentPresentationScale;
+      }
+      float cx = this.trackContainer.getLeft() + this.trackContainer.getTranslationX()
+            + row.getLeft() + localX;
+      float cy = this.trackContainer.getTop() + this.trackContainer.getTranslationY()
+            + row.getTop() + row.layoutTranslationY + row.presentationOffsetY + localY;
+      float sizePx = row.charTextPx * Math.max(1.0F, row.contentPresentationScale);
+      // The ticker covers only the lyric rail; the particles belong on the full-screen blank
+      // area to its right, so their centre is expressed in parent coordinates.
+      float stageWidth = this.getWidth();
+      float stageHeight = this.getHeight();
+      if (this.getParent() instanceof View parent) {
+         if (parent.getWidth() > 0) stageWidth = parent.getWidth();
+         if (parent.getHeight() > 0) stageHeight = parent.getHeight();
+      }
+      float effectX = cx;
+      float effectY = cy;
+      float effectSpread = 1.0F;
+      if (stageWidth > 0.0F && stageHeight > 0.0F) {
+         float inset = Math.min(this.dpF(126.0F), Math.min(stageWidth, stageHeight) * 0.27F);
+         effectX = stageWidth * 0.78F;
+         effectY = stageHeight * 0.47F;
+         effectX = Math.max(inset, Math.min(stageWidth - inset, effectX));
+         effectY = Math.max(inset, Math.min(stageHeight - inset, effectY));
+         float rightRoom = Math.max(this.dpF(38.0F), stageWidth - effectX - this.dpF(12.0F));
+         effectSpread = Math.min(1.0F, rightRoom / this.dpF(132.0F));
+      }
+      return new FocusAnchor(spec, activeIndex, focusRun, cx, cy, effectX, effectY, effectSpread, sizePx, alpha);
+   }
+
+   private void resetFocusGlyphPulse() {
+      if (this.pulsedFocusRun != null) {
+         this.pulsedFocusRun.setFocusRotation(0.0F);
+         this.pulsedFocusRun = null;
+      }
+   }
+
+   private void clearFocusOverlay() {
+      this.resetFocusGlyphPulse();
+      if (this.focusOverlay != null && this.focusOverlayWasActive) {
+         this.focusOverlay.postInvalidateOnAnimation(this.lastFocusDirtyLeft, this.lastFocusDirtyTop,
+               this.lastFocusDirtyRight, this.lastFocusDirtyBottom);
+      }
+      this.focusOverlayWasActive = false;
+   }
+
+   private float focusOverlayHaloX(@NonNull FocusAnchor anchor) {
+      return this.getLeft() + this.getTranslationX() + anchor.x * this.getScaleX();
+   }
+
+   private float focusOverlayHaloY(@NonNull FocusAnchor anchor) {
+      return this.getTop() + this.getTranslationY() + anchor.y * this.getScaleY();
+   }
+
+   private float focusOverlaySize(@NonNull FocusAnchor anchor) {
+      return anchor.sizePx * Math.max(this.getScaleX(), this.getScaleY());
+   }
+
+   /** Called from every timed frame and from layout/seek updates so the effect starts live. */
+   private void invalidateFocusOverlay() {
+      long renderPositionMs = this.resolveRenderPositionMs();
+      FocusAnchor anchor = this.resolveFocusAnchor(this.resolveFocusSourceIndex(), renderPositionMs);
+      LyricFocusOverlayView overlay = this.focusOverlay;
+      if (anchor != null) {
+         this.applyFocusGlyphPulse(anchor, renderPositionMs);
+         if (overlay != null) {
+            float haloX = this.focusOverlayHaloX(anchor);
+            float haloY = this.focusOverlayHaloY(anchor);
+            float size = this.focusOverlaySize(anchor);
+            float haloRadius = size * 1.60F + this.dpF(10.0F);
+            float effectRadius = this.dpF(180.0F);
+            int left = (int)Math.floor(Math.min(haloX - haloRadius, anchor.effectX - effectRadius));
+            int top = (int)Math.floor(Math.min(haloY - haloRadius, anchor.effectY - effectRadius));
+            int right = (int)Math.ceil(Math.max(haloX + haloRadius, anchor.effectX + effectRadius));
+            int bottom = (int)Math.ceil(Math.max(haloY + haloRadius, anchor.effectY + effectRadius));
+            left = Math.max(0, left);
+            top = Math.max(0, top);
+            int stageWidth = overlay.getWidth() > 0 ? overlay.getWidth() : this.getWidth();
+            int stageHeight = overlay.getHeight() > 0 ? overlay.getHeight() : this.getHeight();
+            right = Math.min(stageWidth, right);
+            bottom = Math.min(stageHeight, bottom);
+            if (right > left && bottom > top) {
+               this.lastFocusDirtyLeft = left;
+               this.lastFocusDirtyTop = top;
+               this.lastFocusDirtyRight = right;
+               this.lastFocusDirtyBottom = bottom;
+               this.focusOverlayWasActive = true;
+               overlay.postInvalidateOnAnimation(left, top, right, bottom);
+            }
+         }
+      } else {
+         this.clearFocusOverlay();
+      }
+   }
+
+   /** Draws the Monet-only focus halo and particle burst on the full-screen overlay canvas. */
+   public void drawFocusOverlay(@NonNull Canvas canvas) {
+      long renderPositionMs = this.resolveRenderPositionMs();
+      FocusAnchor anchor = this.resolveFocusAnchor(this.resolveFocusSourceIndex(), renderPositionMs);
+      if (anchor == null) {
+         return;
+      }
+      float haloX = this.focusOverlayHaloX(anchor);
+      float haloY = this.focusOverlayHaloY(anchor);
+      float size = this.focusOverlaySize(anchor);
+      int activeKind = anchor.spec.effectKinds[anchor.activeIndex];
+      this.drawFocusHalo(canvas, anchor, renderPositionMs, haloX, haloY, size);
+      this.drawFocusParticles(canvas, anchor, renderPositionMs, size);
+      if (activeKind == FOCUS_EFFECT_HEART) {
+         this.drawFocusRomanceText(canvas, anchor, renderPositionMs);
+      }
+   }
+
+   private void drawFocusRomanceText(@NonNull Canvas canvas, @NonNull FocusAnchor anchor, long renderPositionMs) {
+      long elapsed = renderPositionMs - anchor.spec.startMs;
+      if (elapsed < -FOCUS_EFFECT_LEAD_MS || elapsed > anchor.spec.endMs - anchor.spec.startMs) {
+         return;
+      }
+      long duration = anchor.spec.endMs - anchor.spec.startMs;
+      float in = Math.min(1.0F, Math.max(0.0F, (elapsed + FOCUS_EFFECT_LEAD_MS) / 320.0F));
+      float out = Math.min(1.0F, Math.max(0.0F, (duration - elapsed) / FOCUS_EFFECT_FADE_OUT_MS));
+      float alpha = in * out * anchor.alpha;
+      if (alpha <= 0.01F) {
+         return;
+      }
+      float stageWidth = this.focusOverlay != null && this.focusOverlay.getWidth() > 0
+            ? this.focusOverlay.getWidth() : this.getWidth();
+      float stageHeight = this.focusOverlay != null && this.focusOverlay.getHeight() > 0
+            ? this.focusOverlay.getHeight() : this.getHeight();
+      String text = anchor.spec.romanceText;
+      float baseSize = Math.max(this.dpF(22.0F), Math.min(this.dpF(34.0F), Math.min(stageWidth, stageHeight) * 0.048F));
+      float maxWidth = Math.max(this.dpF(110.0F), Math.min(stageWidth * 0.30F, this.dpF(290.0F)));
+      float baselineY = Math.min(stageHeight - this.dpF(30.0F), anchor.effectY + this.dpF(124.0F) + this.dpF(7.0F) * (1.0F - in));
+      this.focusTextPaint.setTypeface(anchor.spec.romanceTypeface);
+      this.focusTextPaint.setTextAlign(Paint.Align.CENTER);
+      this.focusTextPaint.setLetterSpacing(anchor.spec.romanceLetterSpacing);
+      this.focusTextPaint.setStyle(Paint.Style.FILL);
+      this.focusTextPaint.setTextSize(baseSize);
+      float measured = this.focusTextPaint.measureText(text);
+      if (measured > maxWidth && measured > 0.0F) {
+         this.focusTextPaint.setTextSize(Math.max(this.dpF(13.0F), baseSize * maxWidth / measured));
+      }
+      this.focusTextPaint.setColor(withAlpha(0xFFE0457B, 0.94F * alpha));
+      canvas.drawText(text, anchor.effectX, baselineY, this.focusTextPaint);
+   }
+
+   private void applyFocusGlyphPulse(@Nullable FocusAnchor anchor, long renderPositionMs) {
+      LyricGlyphRun run = anchor == null ? null : anchor.run;
+      if (this.pulsedFocusRun != null && this.pulsedFocusRun != run) {
+         this.pulsedFocusRun.setFocusRotation(0.0F);
+         this.pulsedFocusRun = null;
+      }
+      if (anchor == null || run == null) {
+         if (this.pulsedFocusRun != null) {
+            this.pulsedFocusRun.setFocusRotation(0.0F);
+            this.pulsedFocusRun = null;
+         }
+         return;
+      }
+      long elapsed = renderPositionMs - anchor.spec.keywordStartMs[anchor.activeIndex];
+      float easeIn = Math.min(1.0F, Math.max(0.0F, (elapsed + FOCUS_EFFECT_LEAD_MS) / 220.0F));
+      float easeOut = Math.min(1.0F, Math.max(0.0F, (FOCUS_EFFECT_UNIT_MS - elapsed) / 480.0F));
+      // Every keyword occurrence gets its own gentle wiggle as it is sung; with two keywords
+      // the rotation moves to the second character when its timestamp arrives.
+      float rotation = 13.0F * (float)Math.sin(elapsed / 125.0D) * easeIn * easeOut;
+      run.setFocusRotation(rotation);
+      this.pulsedFocusRun = run;
+   }
+
+   private int focusEffectColor(int kind) {
+      switch (kind) {
+         case FOCUS_EFFECT_HEART: return 0xFFFF4D8D;
+         case FOCUS_EFFECT_NOTE: return 0xFF5CB8FF;
+         case FOCUS_EFFECT_DROP: return 0xFF63C7FF;
+         case FOCUS_EFFECT_FIRE: return 0xFFFF7A45;
+         default: return 0xFFFFD166;
+      }
+   }
+
+   private int[] focusEffectPalette(int kind) {
+      switch (kind) {
+         case FOCUS_EFFECT_HEART: return FOCUS_HEART_COLORS;
+         case FOCUS_EFFECT_NOTE: return FOCUS_NOTE_COLORS;
+         case FOCUS_EFFECT_DROP: return FOCUS_DROP_COLORS;
+         case FOCUS_EFFECT_FIRE: return FOCUS_FIRE_COLORS;
+         default: return FOCUS_SPARKLE_COLORS;
+      }
+   }
+
+   private static int withAlpha(int color, float alpha) {
+      int a = Math.max(0, Math.min(255, Math.round(alpha * 255.0F)));
+      return (color & 0x00FFFFFF) | (a << 24);
+   }
+
+   private void drawFocusHalo(@NonNull Canvas canvas, @NonNull FocusAnchor anchor, long renderPositionMs,
+                              float centerX, float centerY, float sizePx) {
+      int kind = anchor.spec.effectKinds[anchor.activeIndex];
+      // Only the heart effect keeps its soft pink ring. Other keyword themes (sparkles, notes,
+      // drops, fire) use rotation + particles only, so no stray yellow ring shows on ordinary text.
+      if (kind != FOCUS_EFFECT_HEART) {
+         return;
+      }
+      long elapsed = renderPositionMs - anchor.spec.keywordStartMs[anchor.activeIndex];
+      if (elapsed < -FOCUS_EFFECT_LEAD_MS || elapsed > FOCUS_EFFECT_UNIT_MS) {
+         return;
+      }
+      float in = Math.min(1.0F, Math.max(0.0F, (elapsed + FOCUS_EFFECT_LEAD_MS) / 280.0F));
+      float out = Math.min(1.0F, Math.max(0.0F, (FOCUS_EFFECT_UNIT_MS - elapsed) / 520.0F));
+      float visibility = in * out * anchor.alpha;
+      if (visibility <= 0.01F) {
+         return;
+      }
+      float pulse = 0.5F + 0.5F * (float)Math.sin(elapsed / 150.0D);
+      int base = this.focusEffectColor(kind);
+      float radius = sizePx * (0.92F + 0.10F * pulse);
+      this.focusPaint.setStyle(Paint.Style.FILL);
+      this.focusPaint.setColor(withAlpha(base, 0.07F * visibility));
+      canvas.drawCircle(centerX, centerY, radius * 1.35F, this.focusPaint);
+      this.focusPaint.setColor(withAlpha(base, 0.10F * visibility));
+      canvas.drawCircle(centerX, centerY, radius * 1.05F, this.focusPaint);
+      this.focusPaint.setStyle(Paint.Style.STROKE);
+      this.focusPaint.setStrokeWidth(Math.max(1.2F, sizePx * 0.055F));
+      this.focusPaint.setColor(withAlpha(base, 0.40F * visibility));
+      canvas.drawCircle(centerX, centerY, radius, this.focusPaint);
+      this.focusPaint.setStyle(Paint.Style.FILL);
+   }
+
+   private void drawFocusParticles(@NonNull Canvas canvas, @NonNull FocusAnchor anchor, long renderPositionMs, float focusSizePx) {
+      long duration = anchor.spec.endMs - anchor.spec.startMs;
+      long elapsed = renderPositionMs - anchor.spec.startMs;
+      if (elapsed < -FOCUS_EFFECT_LEAD_MS || elapsed > duration) {
+         return;
+      }
+      long windowElapsed = Math.max(0L, elapsed);
+      float windowIn = Math.min(1.0F, Math.max(0.0F, (elapsed + FOCUS_EFFECT_LEAD_MS) / 220.0F));
+      float windowOut = Math.min(1.0F, Math.max(0.0F, (duration - elapsed) / FOCUS_EFFECT_FADE_OUT_MS));
+      float windowAlpha = windowIn * windowOut;
+      if (windowAlpha <= 0.01F) {
+         return;
+      }
+      int kind = anchor.spec.effectKinds[anchor.activeIndex];
+      int[] palette = this.focusEffectPalette(kind);
+      boolean heart = kind == FOCUS_EFFECT_HEART;
+      int keywordCount = Math.max(1, anchor.spec.keywordCount);
+      int total = Math.min(FOCUS_MAX_PARTICLES, (heart ? FOCUS_HEART_BASE_PARTICLES : FOCUS_BASE_PARTICLES) * keywordCount);
+      int bigCount = Math.min(total, (heart ? FOCUS_HEART_BASE_BIG : FOCUS_BASE_BIG) * keywordCount);
+      float density = this.getResources().getDisplayMetrics().density;
+      float baseSize = Math.max(this.dpF(15.0F), focusSizePx * 1.12F);
+      float centerX = anchor.effectX;
+      float centerY = anchor.effectY;
+      long emitWindowMs = Math.max(180L, duration - FOCUS_EFFECT_EMIT_TAIL_MS);
+      long seedState = anchor.spec.seed;
+      for(int i = 0; i < total; ++i) {
+         seedState = seedState * 1664525L + 1013904223L;
+         float r1 = ((seedState >>> 8) & 0xFFFFFF) / 16777216.0F;
+         seedState = seedState * 1664525L + 1013904223L;
+         float r2 = ((seedState >>> 8) & 0xFFFFFF) / 16777216.0F;
+         seedState = seedState * 1664525L + 1013904223L;
+         float r3 = ((seedState >>> 8) & 0xFFFFFF) / 16777216.0F;
+         seedState = seedState * 1664525L + 1013904223L;
+         float r4 = ((seedState >>> 8) & 0xFFFFFF) / 16777216.0F;
+         seedState = seedState * 1664525L + 1013904223L;
+         float r5 = ((seedState >>> 8) & 0xFFFFFF) / 16777216.0F;
+         boolean big = i < bigCount;
+         float sizeDp = big ? (heart ? 31.0F + r1 * 17.0F : 19.0F + r1 * 12.0F)
+               : (heart ? 16.0F + r1 * 10.0F : 10.0F + r1 * 8.0F);
+         float sizePx = sizeDp * density;
+         long delayMs = (long)(r2 * emitWindowMs);
+         long lifeMs = (long)(big ? 1250.0F + r3 * 650.0F : 1150.0F + r3 * 550.0F);
+         float t = (windowElapsed - delayMs) / (float)lifeMs;
+         if (t <= 0.0F || t >= 1.0F) {
+            continue;
+         }
+         float ease = 1.0F - (1.0F - t) * (1.0F - t) * (1.0F - t);
+         float fade = t < 0.14F ? t / 0.14F : (1.0F - t) / 0.86F;
+         fade = fade * fade * (3.0F - 2.0F * fade);
+         float alpha = fade * anchor.alpha * windowAlpha * (big ? 0.96F : 0.86F);
+         if (alpha <= 0.01F) {
+            continue;
+         }
+         float angle = (float)(i * 2.399963229728653D + r4 * 0.7D);
+         float startRadius = baseSize * (big ? 0.72F : 0.55F) + r4 * this.dpF(8.0F);
+         float travel = big ? this.dpF(48.0F) + r5 * this.dpF(66.0F) : this.dpF(30.0F) + r5 * this.dpF(52.0F);
+         float radius = startRadius + travel * ease;
+         float x = centerX + (float)Math.cos(angle) * radius * anchor.effectSpread
+               + (float)Math.sin(t * 6.2831853F + r5 * 6.2831853F) * this.dpF(5.0F) * t;
+         float y = centerY + (float)Math.sin(angle) * radius * 0.92F
+               - this.dpF(12.0F + r2 * 18.0F) * t - this.dpF(6.0F) * t * t;
+         float pop = 0.55F + 0.45F * (float)Math.sin(Math.min(1.0F, t * 1.35F) * Math.PI * 0.5F);
+         float shrink = t > 0.72F ? 1.0F - (t - 0.72F) / 0.28F * 0.45F : 1.0F;
+         float rotation = (r3 * 2.0F - 1.0F) * 22.0F + (float)Math.sin(t * 5.0F + r4 * 6.0F) * 8.0F;
+         int color = palette[(int)(r1 * palette.length) % palette.length];
+         this.focusPaint.setStyle(Paint.Style.FILL);
+         this.focusPaint.setColor(withAlpha(color, alpha));
+         int save = canvas.save();
+         canvas.translate(x, y);
+         canvas.rotate(rotation);
+         this.drawFocusIcon(canvas, kind, sizePx * pop * shrink);
+         canvas.restoreToCount(save);
+      }
+   }
+
+   private void drawFocusIcon(@NonNull Canvas canvas, int kind, float size) {
+      Path path = this.focusPath;
+      path.reset();
+      switch (kind) {
+         case FOCUS_EFFECT_HEART:
+            path.moveTo(0.0F, size * 0.38F);
+            path.cubicTo(-size * 0.55F, size * 0.02F, -size * 0.95F, -size * 0.28F, -size * 0.55F, -size * 0.68F);
+            path.cubicTo(-size * 0.28F, -size * 0.95F, 0.0F, -size * 0.65F, 0.0F, -size * 0.38F);
+            path.cubicTo(0.0F, -size * 0.65F, size * 0.28F, -size * 0.95F, size * 0.55F, -size * 0.68F);
+            path.cubicTo(size * 0.95F, -size * 0.28F, size * 0.55F, size * 0.02F, 0.0F, size * 0.38F);
+            path.close();
+            canvas.drawPath(path, this.focusPaint);
+            break;
+         case FOCUS_EFFECT_SPARKLE:
+            this.buildStarPath(path, size * 0.62F, size * 0.17F, 4);
+            canvas.drawPath(path, this.focusPaint);
+            break;
+         case FOCUS_EFFECT_NOTE:
+            // Two-note beam.
+            this.focusRect.set(-size * 0.34F, size * 0.10F, -size * 0.06F, size * 0.34F);
+            path.addOval(this.focusRect, Path.Direction.CW);
+            this.focusRect.set(size * 0.10F, -size * 0.02F, size * 0.38F, size * 0.22F);
+            path.addOval(this.focusRect, Path.Direction.CW);
+            path.addRect(-size * 0.18F, -size * 0.36F, -size * 0.06F, size * 0.24F, Path.Direction.CW);
+            path.addRect(size * 0.26F, -size * 0.48F, size * 0.38F, size * 0.12F, Path.Direction.CW);
+            path.addRect(-size * 0.18F, -size * 0.48F, size * 0.38F, -size * 0.34F, Path.Direction.CW);
+            canvas.drawPath(path, this.focusPaint);
+            break;
+         case FOCUS_EFFECT_DROP:
+            path.moveTo(0.0F, -size * 0.52F);
+            path.cubicTo(size * 0.34F, -size * 0.10F, size * 0.46F, size * 0.18F, 0.0F, size * 0.48F);
+            path.cubicTo(-size * 0.46F, size * 0.18F, -size * 0.34F, -size * 0.10F, 0.0F, -size * 0.52F);
+            path.close();
+            canvas.drawPath(path, this.focusPaint);
+            break;
+         case FOCUS_EFFECT_FIRE:
+            path.moveTo(0.0F, -size * 0.55F);
+            path.cubicTo(size * 0.12F, -size * 0.25F, size * 0.48F, -size * 0.05F, size * 0.30F, size * 0.38F);
+            path.cubicTo(size * 0.20F, size * 0.55F, -size * 0.20F, size * 0.55F, -size * 0.30F, size * 0.38F);
+            path.cubicTo(-size * 0.48F, size * 0.02F, -size * 0.22F, -size * 0.20F, -size * 0.12F, -size * 0.34F);
+            path.cubicTo(-size * 0.06F, -size * 0.24F, 0.0F, -size * 0.42F, 0.0F, -size * 0.55F);
+            path.close();
+            canvas.drawPath(path, this.focusPaint);
+            break;
+         default:
+            this.buildStarPath(path, size * 0.55F, size * 0.16F, 4);
+            canvas.drawPath(path, this.focusPaint);
+            break;
+      }
+   }
+
+   private void buildStarPath(@NonNull Path path, float outer, float inner, int points) {
+      for(int i = 0; i < points * 2; ++i) {
+         double angle = -Math.PI / 2.0D + i * Math.PI / points;
+         float radius = (i & 1) == 0 ? outer : inner;
+         float x = (float)Math.cos(angle) * radius;
+         float y = (float)Math.sin(angle) * radius;
+         if (i == 0) {
+            path.moveTo(x, y);
+         } else {
+            path.lineTo(x, y);
+         }
+      }
+      path.close();
+   }
+
+   private static final class FocusSpec {
+      final int[] anchorCodePointIndices;
+      final long[] keywordStartMs;
+      final int[] effectKinds;
+      final int keywordCount;
+      final long startMs;
+      final long endMs;
+      final int seed;
+      final String romanceText;
+      final Typeface romanceTypeface;
+      final float romanceLetterSpacing;
+
+      FocusSpec(int[] anchorCodePointIndices, long[] keywordStartMs, int[] effectKinds,
+                long startMs, long durationMs, int seed) {
+         this.anchorCodePointIndices = anchorCodePointIndices;
+         this.keywordStartMs = keywordStartMs;
+         this.effectKinds = effectKinds;
+         this.keywordCount = anchorCodePointIndices.length;
+         this.startMs = startMs;
+         this.endMs = startMs + Math.max(FOCUS_EFFECT_UNIT_MS, durationMs);
+         this.seed = seed;
+         int phraseHash = seed ^ (seed >>> 16);
+         int phraseIndex = Math.floorMod(phraseHash, FOCUS_ROMANCE_PHRASES.length);
+         this.romanceText = FOCUS_ROMANCE_PHRASES[phraseIndex];
+         int fontHash = seed * 1103515245 + 12345;
+         int fontIndex = Math.floorMod(fontHash ^ (fontHash >>> 16), FOCUS_ROMANCE_TYPEFACES.length);
+         this.romanceTypeface = FOCUS_ROMANCE_TYPEFACES[fontIndex];
+         this.romanceLetterSpacing = 0.025F + (fontIndex % 3) * 0.015F;
+      }
+   }
+
+   private static final class FocusAnchor {
+      final FocusSpec spec;
+      final int activeIndex;
+      @Nullable
+      final LyricGlyphRun run;
+      final float x;
+      final float y;
+      final float effectX;
+      final float effectY;
+      final float effectSpread;
+      final float sizePx;
+      final float alpha;
+
+      FocusAnchor(FocusSpec spec, int activeIndex, @Nullable LyricGlyphRun run, float x, float y, float effectX, float effectY, float effectSpread, float sizePx, float alpha) {
+         this.spec = spec;
+         this.activeIndex = activeIndex;
+         this.run = run;
+         this.x = x;
+         this.y = y;
+         this.effectX = effectX;
+         this.effectY = effectY;
+         this.effectSpread = effectSpread;
+         this.sizePx = sizePx;
+         this.alpha = alpha;
       }
    }
 
@@ -3248,6 +4137,22 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
       int firstSourceIndex = Math.max(0, this.activeSourceIndex);
       if (this.activeSourceIndex < 0) {
          firstSourceIndex = 0;
+      }
+
+      FocusSpec activeFocusSpec = this.resolveFocusSpec(this.resolveFocusSourceIndex());
+      if (activeFocusSpec != null) {
+         nextBoundaryMs = LyricsFrameTimingPolicy.includeFutureBoundary(
+               renderPositionMs,
+               nextBoundaryMs,
+               activeFocusSpec.startMs - FOCUS_EFFECT_LEAD_MS
+         );
+         // Wake once just after the effect window closes so the overlay is erased even when
+         // there is no karaoke motion keeping the timed loop alive.
+         nextBoundaryMs = LyricsFrameTimingPolicy.includeFutureBoundary(
+               renderPositionMs,
+               nextBoundaryMs,
+               activeFocusSpec.endMs + 40L
+         );
       }
 
       for(int i = firstSourceIndex; i < this.sourceGroups.size(); ++i) {
@@ -3359,7 +4264,8 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
 
    private boolean shouldRunRealtimeTimedLyricsFrame(long renderPositionMs) {
       if (!this.sourceAlphaTransitionActive && this.trackAnimator == null && this.preScrollAnimator == null && this.activeLagSession == null) {
-         if (this.hasActiveKaraokeMotionFrame(renderPositionMs) || this.hasRecentKaraokeGlyphLiftFrame(renderPositionMs)) {
+         if (this.hasActiveKaraokeMotionFrame(renderPositionMs) || this.hasRecentKaraokeGlyphLiftFrame(renderPositionMs)
+               || this.hasActiveFocusEffectFrame(renderPositionMs)) {
             return true;
          } else {
             return this.hasCollapsedKaraokeHandoffFrame(renderPositionMs)
@@ -3509,7 +4415,13 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
          }
       }
 
-      return KARAOKE_TERMINAL_SCAN_MS;
+      // No explicit word end, no next word and no terminal end: scale the fallback with this
+      // line's own glyph pace instead of a fixed 360 ms tail. Slow ballads and fast rap lines
+      // then finish their last syllable at different, data-derived speeds.
+      int visibleGlyphs = tokenIndex < timeline.tokenVisibleCodePointCount.length
+            ? timeline.tokenVisibleCodePointCount[tokenIndex] : 0;
+      long estimatedMs = timeline.averageGlyphIntervalMs * Math.max(1, visibleGlyphs);
+      return Math.max(60L, Math.min(2000L, estimatedMs));
    }
 
    private boolean hasActivePrepCountdownFrame(long renderPositionMs) {
@@ -4416,7 +5328,8 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
             }
          } else {
             boolean preArrived = this.preScrollAnimator != null && this.preScrollTarget == resolved;
-            boolean shouldAnimate = !immediate && this.tickerEnabled && this.getVisibility() == 0 && this.getAlpha() > 0.01F;
+            boolean shouldAnimate = !immediate && !this.usesFixedCenterRainbowRail()
+                  && this.tickerEnabled && this.getVisibility() == 0 && this.getAlpha() > 0.01F;
             float outgoingStartAlpha = shouldAnimate ? this.resolveCurrentDisplayedMainRowAlpha(previousVisualSourceIndex, renderPositionMs) : 1.0F;
             float incomingStartAlpha = shouldAnimate ? this.resolveSourceTransitionIncomingStartAlpha(resolved, renderPositionMs) : 1.0F;
             // A running animator is intentionally left alive until startTrackAnimatorTo().
@@ -4434,6 +5347,7 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
                   this.commitVisualSourceIndex(resolved);
                   this.applyFocusDrivenGeometry(false, -1, true);
                   this.trackContainer.setTranslationY(this.resolveTrackTranslationY(resolved));
+                  this.refreshRowBlurState();
                   this.refreshRowAlphaState(renderPositionMs);
                   this.refreshPrepCountdownRows(renderPositionMs);
                   this.kickLagChain();
@@ -4443,6 +5357,9 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
                   this.commitVisualSourceIndex(resolved);
                   this.applyFocusDrivenGeometry(false, -1, true);
                   this.trackContainer.setTranslationY(this.resolveTrackTranslationY(this.resolveSettledSourceIndex()));
+                  // The rail moved to the new centre line; recompute depth blur against the
+                  // final track position instead of the previous row's viewport position.
+                  this.refreshRowBlurState();
                   this.refreshRowAlphaState(renderPositionMs);
                   this.refreshPrepCountdownRows(renderPositionMs);
                } else {
@@ -4464,6 +5381,7 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
             }
          }
       }
+      this.invalidateFocusOverlay();
    }
 
    private void rebuildRows() { this.rebuildRowsNow(); }
@@ -5282,16 +6200,37 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
          // the last characters back to plain ink at the scroll handoff.
          boolean trailingRainbow = rainbowOn && !active && holder.sourceIndex < this.visualSourceIndex
                && this.resolveKaraokeSourceMotionEndMs(holder.sourceIndex) > renderPositionMs;
-         boolean rainbowRow = active || trailingRainbow;
+         // In the fixed-centre rainbow rail every finished line above the active one keeps its
+         // palette colours (both per-character and per-line modes). Waiting lines stay plain ink.
+         boolean rainbowRow = rainbowOn && (this.usesFixedCenterRainbowRail()
+               ? (active || holder.sourceIndex <= this.visualSourceIndex)
+               : (active || trailingRainbow));
          if (holder.translation) {
             // The active translation follows the main line's hue: one shared hue per line in
             // line mode, and the same per-character hues as the main lyric in per-char mode.
             int rainbowStart = rainbowRow && rainbowOn
                   ? this.monetRowRainbowStart(holder.sourceIndex, holder.lineCodePointStart, true)
                   : -1;
-            int[] rainbowPaletteIndices = rainbowStart >= 0 && this.monetRainbowPerChar
-                  ? this.monetTranslationRainbowPaletteIndices(holder.sourceIndex, holder.lineCodePointStart, holder.row.getVisibleCodePointCount())
-                  : null;
+            int[] rainbowPaletteIndices = null;
+            if (rainbowStart >= 0 && this.monetRainbowPerChar) {
+               int rowVisibleCount = holder.row.getVisibleCodePointCount();
+               int paletteLength = this.monetRainbowPalette != null ? this.monetRainbowPalette.length : 0;
+               if (holder.translationRainbowPaletteIndices == null
+                     || holder.translationRainbowPaletteLength != paletteLength
+                     || holder.translationRainbowBase != this.monetRainbowBase
+                     || holder.translationRainbowSourceIndex != holder.sourceIndex
+                     || holder.translationRainbowLineStart != holder.lineCodePointStart
+                     || holder.translationRainbowVisibleCount != rowVisibleCount) {
+                  holder.translationRainbowPaletteIndices = this.monetTranslationRainbowPaletteIndices(
+                        holder.sourceIndex, holder.lineCodePointStart, rowVisibleCount);
+                  holder.translationRainbowPaletteLength = paletteLength;
+                  holder.translationRainbowBase = this.monetRainbowBase;
+                  holder.translationRainbowSourceIndex = holder.sourceIndex;
+                  holder.translationRainbowLineStart = holder.lineCodePointStart;
+                  holder.translationRainbowVisibleCount = rowVisibleCount;
+               }
+               rainbowPaletteIndices = holder.translationRainbowPaletteIndices;
+            }
             holder.row.setRowRainbow(rainbowStart >= 0 ? this.monetRainbowPalette : null, rainbowStart,
                   this.monetRainbowPerChar, rainbowPaletteIndices);
             int translationColor = waitingRow
@@ -5300,8 +6239,8 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
             long activeTranslationHdrColor = useHdrHighlight ? this.hdrHighlightTextColor(translationAlpha, hdrProgress, this.hdrWhiteRatio) : 0L;
             holder.row.setRowVisualState(active, translationColor, translationColor, activeTranslationHdrColor, useHdrHighlight && hdrProgress > 0.001F, blurRadiusPx);
          } else {
-            // Only the active/trailing line carries rainbow hues; waiting/passed lines use the
-            // plain waiting ink (white on dark, black on light) instead of full-colour lyrics.
+            // Active, trailing and — in the fixed-centre rail — finished lines carry rainbow
+            // hues; waiting lines use the plain waiting ink instead of full-colour lyrics.
             int rainbowStart = rainbowRow ? this.monetRowRainbowStart(holder.sourceIndex, holder.lineCodePointStart, false) : -1;
             holder.row.setRowRainbow(rainbowStart >= 0 ? this.monetRainbowPalette : null, rainbowStart, this.monetRainbowPerChar);
             int rowMainColor = waitingRow ? this.monetRainbowWaitingRowColor() : (active ? activeMainColor : inactiveMainColor);
@@ -5437,7 +6376,7 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
             float rowCenter = (rowTop + rowBottom) * 0.5F;
             float alpha = 1.0F;
             // Centred, passed lines reach the top edge too: it fades as softly as the bottom.
-            float fadeTopPx = this.centerAnchor ? this.edgeFadeBottomPx : this.edgeFadeTopPx;
+            float fadeTopPx = this.usesCenterAnchorRail() ? this.edgeFadeBottomPx : this.edgeFadeTopPx;
             if (fadeTopPx > 1.0F && rowCenter < (float)viewportTop + fadeTopPx) {
                alpha *= this.clampAlpha((rowCenter - (float)viewportTop) / fadeTopPx);
             }
@@ -5493,15 +6432,34 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
    }
 
    private void refreshActiveKaraokeHighlight(long renderPositionMs) {
+      if (this.activeSourceIndex >= 0 && this.activeSourceIndex < this.karaokeFinalizedMotionEndMs.length) {
+         // Re-entering this line (including after a seek) must let its trailing completion
+         // run again once it hands the centre to the next line.
+         this.karaokeFinalizedMotionEndMs[this.activeSourceIndex] = Long.MIN_VALUE;
+      }
       this.refreshKaraokeHighlightForSource(this.activeSourceIndex, renderPositionMs);
       int finishingSourceIndex = this.resolveFinishingKaraokeSourceIndex(renderPositionMs);
       int firstTrailing = Math.max(0, this.activeSourceIndex - KARAOKE_GLYPH_LIFT_TRAILING_SOURCE_WINDOW);
       for(int sourceIndex = this.activeSourceIndex - 1; sourceIndex >= firstTrailing; --sourceIndex) {
-         if (this.isKaraokeSource(sourceIndex)
-               && this.resolveKaraokeSourceMotionEndMs(sourceIndex) > renderPositionMs) {
+         if (!this.isKaraokeSource(sourceIndex)) {
+            continue;
+         }
+         long motionEndMs = this.resolveKaraokeSourceMotionEndMs(sourceIndex);
+         if (motionEndMs > renderPositionMs) {
             // Real playback time, never accelerated: a long note keeps its full recorded
             // duration even while the following line has already started.
+            if (sourceIndex < this.karaokeFinalizedMotionEndMs.length) {
+               this.karaokeFinalizedMotionEndMs[sourceIndex] = Long.MIN_VALUE;
+            }
             this.refreshKaraokeHighlightForSource(sourceIndex, renderPositionMs);
+         } else if (motionEndMs != Long.MIN_VALUE
+               && sourceIndex < this.karaokeFinalizedMotionEndMs.length
+               && this.karaokeFinalizedMotionEndMs[sourceIndex] != motionEndMs) {
+            // The frame between motionEnd - 1 and motionEnd can be skipped by the display
+            // clock. Bake the completed state once at motionEnd instead of leaving the last
+            // glyphs stuck in the pending colour after the held note has finished.
+            this.refreshKaraokeHighlightForSource(sourceIndex, motionEndMs + 1L);
+            this.karaokeFinalizedMotionEndMs[sourceIndex] = motionEndMs;
          }
       }
 
@@ -5726,7 +6684,7 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
     * column it visibly reappeared. Browsing (manual scroll, scrubbing) shows every line.
     */
    private float resolvePassedSourceVisualProgress(int sourceIndex) {
-      if (this.centerAnchor) {
+      if (this.usesCenterAnchorRail()) {
          // Centred: passed lines stay, as the lines ahead do.
          return 0.0F;
       }
@@ -6463,6 +7421,8 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
     * next timestamp, while the next row still arrives in place seamlessly on the beat.
     */
    private void maybeStartPreScroll(long renderPositionMs) {
+      if (this.usesFixedCenterRainbowRail())
+         return;
       if (this.preScrollAnimator != null || this.manualScrollActive || this.progressScrubbingActive
             || this.sourceAlphaTransitionActive || this.trackAnimator != null && this.trackAnimator.isRunning()
             || !this.tickerEnabled || !this.playbackRunning || this.timedLines.isEmpty()
@@ -6804,7 +7764,7 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
     * centred, so that the whole line (wrapped rows and translation too) sits in the middle.
     */
    private float resolveSourceAnchorY(int innerHeight, int sourceIndex) {
-      if (!this.centerAnchor) {
+      if (!this.usesCenterAnchorRail()) {
          return this.resolveActiveAnchorY(innerHeight);
       }
       float groupHeight = (float)this.rowHeightPx;
@@ -6823,7 +7783,7 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
     * the first line to reach the middle (the space above it is shorter than half the view).
     */
    private float resolveScrollableMaxY(int innerHeight) {
-      if (!this.centerAnchor || this.sourceGroups.isEmpty()) {
+      if (!this.usesCenterAnchorRail() || this.sourceGroups.isEmpty()) {
          return 0.0F;
       }
       SourceGroup first = (SourceGroup)this.sourceGroups.get(0);
@@ -7250,6 +8210,13 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
       boolean lagReleaseRunning;
       @Nullable
       ValueAnimator lagReleaseAnimator;
+      @Nullable
+      int[] translationRainbowPaletteIndices;
+      int translationRainbowPaletteLength = -1;
+      int translationRainbowBase = Integer.MIN_VALUE;
+      int translationRainbowSourceIndex = Integer.MIN_VALUE;
+      int translationRainbowLineStart = Integer.MIN_VALUE;
+      int translationRainbowVisibleCount = Integer.MIN_VALUE;
 
       RowHolder(int sourceIndex, int top, int bottom, boolean translation, boolean prepCountdown, long prepTargetTimeMs, int lineCodePointStart, int lineCodePointCount, @NonNull CharRowFrame row) {
          this.sourceIndex = sourceIndex;
@@ -7431,6 +8398,14 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
       private int visibleGlyphCount = 0;
       private boolean prepDotsMode = false;
       private boolean karaokeMode = false;
+      private boolean hasLastPlainVisualState;
+      private boolean lastPlainVisualActive;
+      private int lastPlainVisualColor;
+      private boolean lastPlainVisualUseHdr;
+      private long lastPlainVisualHdrColor;
+      private float lastPlainVisualBlurPx = Float.NaN;
+      private int rowRainbowRevision;
+      private int lastPlainVisualRainbowRevision;
       private boolean usingGlyphViews = false;
       private boolean glyphViewsPrimed = false;
       private float currentBlurRadiusPx = 0.0F;
@@ -7642,6 +8617,7 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
          }
 
          this.karaokeMode = false;
+         this.hasLastPlainVisualState = false;
          this.usingGlyphViews = false;
          this.glyphViewsPrimed = false;
          this.rowCodePoints = rowText.codePoints().toArray();
@@ -7869,7 +8845,10 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
             return;
          }
 
-         this.applyGlyphRunsToViews(this.rebuildLanguageAwareGlyphRuns());
+         // Glyph runs depend only on the row text and were already built by setRowText ->
+         // applyDefaultGlyphRuns(). Re-applying them here re-measured and re-laid out every
+         // glyph child on the first karaoke frame of each line, which was a visible hitch on
+         // fast lyric changes. Only the timing tables need the new timeline.
          this.rebuildKaraokeGlyphLiftTimings(timeline, lineCodePointStart, lineCodePointCount);
          this.glyphRunKaraokeTimeline = timeline;
          this.glyphRunLineStart = lineCodePointStart;
@@ -8145,6 +9124,9 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
 
       void setRowRainbow(@Nullable int[] palette, int startIndex, boolean perChar, @Nullable int[] paletteIndices) {
          if (palette == null || palette.length == 0) {
+            if (this.rowRainbowActive || this.rowRainbowPalette != null) {
+               ++this.rowRainbowRevision;
+            }
             this.rowRainbowPalette = null;
             this.rowRainbowPaletteIndices = null;
             this.rowRainbowActive = false;
@@ -8152,10 +9134,19 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
             this.rowRainbowPerChar = true;
             return;
          }
+         int nextStart = ((startIndex % palette.length) + palette.length) % palette.length;
+         int[] nextIndices = perChar ? paletteIndices : null;
+         if (this.rowRainbowActive && this.rowRainbowPalette == palette
+               && this.rowRainbowStart == nextStart
+               && this.rowRainbowPerChar == perChar
+               && this.rowRainbowPaletteIndices == nextIndices) {
+            return;
+         }
+         ++this.rowRainbowRevision;
          this.rowRainbowPalette = palette;
-         this.rowRainbowPaletteIndices = perChar ? paletteIndices : null;
+         this.rowRainbowPaletteIndices = nextIndices;
          this.rowRainbowActive = true;
-         this.rowRainbowStart = ((startIndex % palette.length) + palette.length) % palette.length;
+         this.rowRainbowStart = nextStart;
          this.rowRainbowPerChar = perChar;
       }
 
@@ -8200,11 +9191,28 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
       }
 
       void setRowVisualState(boolean active, int activeColor, int inactiveColor, long activeHdrColor, boolean useActiveHdrColor, float blurRadiusPx) {
+         int color = active ? activeColor : inactiveColor;
+         if (!this.karaokeMode && this.hasLastPlainVisualState
+               && this.lastPlainVisualActive == active
+               && this.lastPlainVisualColor == color
+               && this.lastPlainVisualUseHdr == useActiveHdrColor
+               && (!useActiveHdrColor || this.lastPlainVisualHdrColor == activeHdrColor)
+               && Math.abs(this.lastPlainVisualBlurPx - blurRadiusPx) < 0.01F
+               && this.lastPlainVisualRainbowRevision == this.rowRainbowRevision) {
+            this.currentBlurRadiusPx = blurRadiusPx;
+            return;
+         }
          this.karaokeMode = false;
          this.lastKaraokeTimeline = null;
          this.lastKaraokeUseHdrHighlight = false;
-         int color = active ? activeColor : inactiveColor;
          this.currentSolidColor = color;
+         this.hasLastPlainVisualState = true;
+         this.lastPlainVisualActive = active;
+         this.lastPlainVisualColor = color;
+         this.lastPlainVisualUseHdr = useActiveHdrColor;
+         this.lastPlainVisualHdrColor = activeHdrColor;
+         this.lastPlainVisualBlurPx = blurRadiusPx;
+         this.lastPlainVisualRainbowRevision = this.rowRainbowRevision;
          this.currentUseHdrColor = useActiveHdrColor;
          this.currentHdrColor = activeHdrColor;
          this.currentBlurRadiusPx = blurRadiusPx;
@@ -8220,6 +9228,14 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
                LyricGlyphRun glyph = (LyricGlyphRun)this.charViews.get(i);
                if (this.currentUseHdrColor) {
                   glyph.setTextColorLong(this.currentHdrColor);
+               } else if (this.rowRainbowActive && this.rowRainbowPerChar && glyph.getLetterCount() > 1) {
+                  // Finished, non-karaoke rows must keep the per-letter rainbow of a word run;
+                  // colouring the whole run from its first character would flatten English and
+                  // other multi-letter words after the line has left the karaoke window.
+                  int runStart = i < this.glyphCodePointStart.length ? this.glyphCodePointStart[i] : i;
+                  float finishScanX = glyph.getAdvanceWidthPx() + this.karaokeScanFeatherPx + 1.0F;
+                  this.applyPerLetterRainbowColor(glyph, i, runStart, this.currentSolidColor,
+                        this.currentSolidColor, finishScanX);
                } else {
                   glyph.setTextColorInt(this.resolveGlyphRainbowColor(i));
                }
@@ -8252,6 +9268,11 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
             LyricGlyphRun glyph = (LyricGlyphRun)this.charViews.get(i);
             if (this.currentUseHdrColor) {
                glyph.setTextColorLong(this.currentHdrColor);
+            } else if (this.rowRainbowActive && this.rowRainbowPerChar && glyph.getLetterCount() > 1) {
+               int runStart = i < this.glyphCodePointStart.length ? this.glyphCodePointStart[i] : i;
+               float finishScanX = glyph.getAdvanceWidthPx() + this.karaokeScanFeatherPx + 1.0F;
+               this.applyPerLetterRainbowColor(glyph, i, runStart, this.currentSolidColor,
+                     this.currentSolidColor, finishScanX);
             } else {
                glyph.setTextColorInt(this.resolveGlyphRainbowColor(i));
             }
@@ -8380,9 +9401,12 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
                   }
                } else if (!useHdrHighlight && this.rowRainbowActive && this.rowRainbowPerChar && glyph.getLetterCount() > 1) {
                   // A word run spans several characters: colour each letter from its own codepoint
-                  // ordinal, accumulating from the front and leaving the rest in the waiting colour.
-                  glyph.setTextColorInt(glyphPendingColor);
-                  this.applyPerLetterRainbowColor(glyph, i, runStart, revealedColor, localScanX);
+                  // ordinal. Once the whole word is behind the front, pin the scan there so the
+                  // glyph state stops changing and no longer invalidates the row every frame.
+                  float finishScanX = glyph.getAdvanceWidthPx() + this.karaokeScanFeatherPx + 1.0F;
+                  float wordScanX = Math.min(localScanX, finishScanX);
+                  this.applyPerLetterRainbowColor(glyph, i, runStart, revealedColor,
+                        glyphPendingColor, wordScanX);
                } else if (localScanX >= glyph.getAdvanceWidthPx() + this.karaokeScanFeatherPx) {
                   if (useHdrHighlight) {
                      glyph.setTextColorLong(revealedHdrColor);
@@ -8416,6 +9440,7 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
                                               int glyphIndex,
                                               int runStart,
                                               int revealedColor,
+                                              int pendingColor,
                                               float scanFrontPx) {
          int letterCount = glyph.getLetterCount();
          if (this.perLetterRainbowColorScratch.length < letterCount) {
@@ -8451,7 +9476,7 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
          }
          glyph.setPerLetterRainbow(this.perLetterRainbowColorScratch,
                this.perLetterRainbowStartScratch, this.perLetterRainbowEndScratch,
-               letterCount, scanFrontPx, this.karaokeScanFeatherPx);
+               letterCount, pendingColor, scanFrontPx, this.karaokeScanFeatherPx);
       }
 
       private float resolveKaraokeGlyphLiftOffsetPx(int glyphIndex, long positionMs) {

@@ -39,4 +39,26 @@ internal object SpatialNative {
     fun dailyRhinePackChanged(scene: ByteBuffer, bindings: ByteBuffer, output: ByteBuffer, previousCount: Int): Long = nativeDailyRhinePackChanged(scene, bindings, output, previousCount)
     private external fun nativeDailyPackInstances(scene: ByteBuffer, bindings: ByteBuffer, output: ByteBuffer, density: Float): Long
     fun dailyPackInstances(scene: ByteBuffer, bindings: ByteBuffer, output: ByteBuffer, density: Float): Long = nativeDailyPackInstances(scene, bindings, output, density)
+    private external fun nativeLiquidGlassRender(output: IntArray, width: Int, height: Int, radius: Float, time: Float, dark: Boolean, accent: Int): Boolean
+    fun liquidGlassRender(output: IntArray, width: Int, height: Int, radius: Float, time: Float, dark: Boolean, accent: Int): Boolean = nativeLiquidGlassRender(output, width, height, radius, time, dark, accent)
+    const val GRID3D_SLOTS = 24
+    const val GRID3D_FLOATS = 8 + GRID3D_SLOTS * 6
+    private external fun nativeGrid3DCreate(): Long
+    fun grid3dCreate(): Long = nativeGrid3DCreate()
+    private external fun nativeGrid3DRelease(id: Long): Unit
+    fun grid3dRelease(id: Long): Unit = nativeGrid3DRelease(id)
+    private external fun nativeGrid3DConfigure(id: Long, count: Int, cover: Float, gap: Float, maxDistance: Float): Boolean
+    fun grid3dConfigure(id: Long, count: Int, cover: Float, gap: Float, maxDistance: Float): Boolean = nativeGrid3DConfigure(id, count, cover, gap, maxDistance)
+    private external fun nativeGrid3DStep(id: Long, dt: Float, width: Float, height: Float, output: FloatArray): Boolean
+    fun grid3dStep(id: Long, dt: Float, width: Float, height: Float, output: FloatArray): Boolean = nativeGrid3DStep(id, dt, width, height, output)
+    private external fun nativeGrid3DDrag(id: Long, deltaDp: Float): Boolean
+    fun grid3dDrag(id: Long, deltaDp: Float): Boolean = nativeGrid3DDrag(id, deltaDp)
+    private external fun nativeGrid3DFling(id: Long, velocityDp: Float): Boolean
+    fun grid3dFling(id: Long, velocityDp: Float): Boolean = nativeGrid3DFling(id, velocityDp)
+    private external fun nativeGrid3DFocus(id: Long, index: Int): Boolean
+    fun grid3dFocus(id: Long, index: Int): Boolean = nativeGrid3DFocus(id, index)
+    private external fun nativeGrid3DFocused(id: Long): Int
+    fun grid3dFocused(id: Long): Int = nativeGrid3DFocused(id)
+    private external fun nativeGrid3DTap(id: Long, x: Float, y: Float, width: Float, height: Float): Int
+    fun grid3dTap(id: Long, x: Float, y: Float, width: Float, height: Float): Int = nativeGrid3DTap(id, x, y, width, height)
 }

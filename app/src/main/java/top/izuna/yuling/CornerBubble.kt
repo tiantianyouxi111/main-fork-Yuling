@@ -30,6 +30,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.SubcomposeLayout
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.painterResource
@@ -50,6 +51,7 @@ internal fun CornerBubble(
     dockWidth: Dp = CORNER_BUTTON_DIAMETER.dp, dockHeight: Dp = CORNER_BUTTON_DIAMETER.dp,
     dockGlassAlpha: Float = 1f, dockFrost: FrostBackdrop? = null, dockFrostWeight: Float = 0f,
     dockGlyphSize: Dp? = null, dockGlyph: SceneGlyph = SceneGlyph.User, dockEnabled: Boolean = true, liveHeight: Boolean = false, attachedToPlayer: Boolean = false, dockMotion: CornerMotion? = null, backTurn: FloatArray? = null,
+    liquidGlass: Boolean = true, liquidGlassSeed: Float = if (title != null) (if (right) 1.9f else 4.3f) else 6.1f,
     secondaryGlyph: SceneGlyph = SceneGlyph.Back, secondaryLabel: String? = null, secondaryEnabled: Boolean = false,
     onSecondaryPressed: (Boolean)->Unit = {}, onSecondary: ()->Unit = {},
     onPressed: (Boolean)->Unit, onGeometryChanged: ()->Unit, onClick: ()->Unit, content: @Composable ()->Unit,
@@ -57,6 +59,7 @@ internal fun CornerBubble(
     val scroll=rememberScrollState()
     // Shape/blur are driven directly by the same state as the outline, not a second animator.
     val px = androidx.compose.ui.platform.LocalDensity.current.density
+    val liquidEnabled = liquidGlass && FoliaApp.from(LocalContext.current).displaySettings.liquidGlassEnabled
     val avoid = if (motion.flight != null || attachedToPlayer) Modifier else Modifier.avoidPlayer { box ->
         frame.value
         val shape = motion.rect()
@@ -91,12 +94,16 @@ internal fun CornerBubble(
         val dx = (backTurn?.get(2) ?: 0f)*reach*motion.pressScaleX
         val dy = (backTurn?.get(3) ?: 1f)*reach*motion.pressScaleY
         val carry = 1f-motion.progress
-        val dockShape = if (dx*carry > .02f && dy*carry > .02f)
+        val turning = dx*carry > .02f && dy*carry > .02f
+        val dockShape = if (turning)
             TurningDock(radius.dp, dx*carry*density, dy*carry*density, backTurn!![4])
             else RoundedCornerShape(radius.dp)
         val glass=subcompose("glass") {
-            val base=if(covered) Modifier else if(frost!=null) Modifier.frostedBackdrop(frost,dark)
-                else Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            val settled = !active || motion.progress > .97f
+            val base=if(covered) Modifier else if(frost!=null) Modifier.frostedBackdrop(
+                frost, dark, lens = liquidEnabled && !turning, cornerRadiusPx = radius * px,
+                refracting = settled,
+            ) else Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh)
             // Opacity belongs to the glass only; the foreground glyph stays crisp.
             Box(Modifier.graphicsLayer { alpha=1f+(dockGlassAlpha-1f)*(1f-motion.progress) }.clip(dockShape)
                 .then(if(active) Modifier.pointerInput(Unit){detectTapGestures{}} else Modifier)) {
@@ -105,6 +112,15 @@ internal fun CornerBubble(
                     val share=dockFrostWeight*(1f-motion.progress)
                     Box(Modifier.matchParentSize().graphicsLayer { alpha=1f-share }.then(base))
                     Box(Modifier.matchParentSize().graphicsLayer { alpha=share }.frostedBackdrop(dockFrost,dark))
+                }
+                if(liquidEnabled && !covered && !turning) {
+                    Box(Modifier.matchParentSize().liquidGlassSurface(
+                        enabled = true,
+                        dark = dark,
+                        cornerRadiusPx = radius*px,
+                        seed = liquidGlassSeed,
+                    ))
+                    Box(Modifier.matchParentSize().liquidGlassFinish(dark, radius*px))
                 }
             }
         }.single().measure(Constraints.fixed(max(1,(r.width*density).roundToInt()),max(1,(r.height*density).roundToInt())))
@@ -201,13 +217,14 @@ private fun Modifier.cornerAction(label: String,enabled: Boolean,onPressed: (Boo
 @Composable
 private fun PinnedBubbleContents(title: String,right: Boolean,dark: Boolean,motion: CornerMotion,frame: State<Int>,
     scroll: androidx.compose.foundation.ScrollState,content: @Composable ()->Unit) {
+    val phone=LocalDeviceLayout.current==DeviceLayout.PHONE
     SubcomposeLayout {constraints->
         val w=constraints.maxWidth
-        val maxHeight=min(constraints.maxHeight,560.dp.roundToPx())
-        val inset=20.dp.roundToPx()
-        val top=18.dp.roundToPx()
+        val maxHeight=min(constraints.maxHeight,(if(phone) 520.dp else 560.dp).roundToPx())
+        val inset=(if(phone) 14.dp else 20.dp).roundToPx()
+        val top=(if(phone) 14.dp else 18.dp).roundToPx()
         val header=subcompose("header") {
-            WindowText(title,sceneInk(dark),28,FontWeight.SemiBold,lineHeight=36,modifier=Modifier.semantics {heading()})
+            WindowText(title,sceneInk(dark),if(phone) 24 else 28,FontWeight.SemiBold,lineHeight=if(phone) 31 else 36,modifier=Modifier.semantics {heading()})
         }.single().measure(Constraints(maxWidth=(w-inset*2).coerceAtLeast(0),maxHeight=(maxHeight-top).coerceAtLeast(0)))
         val headerX=if(right) (w-inset-header.width).coerceAtLeast(inset) else inset
         val contentTop=(top+header.height+10.dp.roundToPx()).coerceAtMost(maxHeight)
@@ -231,8 +248,9 @@ private fun PinnedBubbleContents(title: String,right: Boolean,dark: Boolean,moti
 /** Each row is laid out at its final size, then rides the source's distance-based content fling. */
 @Composable
 private fun BubbleRows(motion: CornerMotion,frame: State<Int>,scrollY: ()->Int,contentTop: Float,content: @Composable ()->Unit) {
+    val phone=LocalDeviceLayout.current==DeviceLayout.PHONE
     Layout(content=content) {measurables,constraints->
-        val inset=20.dp.roundToPx();val top=0;val gap=16.dp.roundToPx()
+        val inset=(if(phone) 14.dp else 20.dp).roundToPx();val top=0;val gap=(if(phone) 12.dp else 16.dp).roundToPx()
         val w=constraints.maxWidth
         val children=measurables.map {it.measure(Constraints(maxWidth=(w-inset*2).coerceAtLeast(0)))}
         motion.rows(children.size)

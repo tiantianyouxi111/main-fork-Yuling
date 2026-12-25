@@ -688,9 +688,11 @@ impl FoliaBridge {
                     platforms: source
                         .sources
                         .values()
-                        .map(|platform| {
-                            if platform.name.is_empty() { platform.kind.clone() } else { platform.name.clone() }
-                        })
+                        .map(
+                            |platform| {
+                                if platform.name.is_empty() { platform.kind.clone() } else { platform.name.clone() }
+                            },
+                        )
                         .collect(),
                     enabled: settings.enabled.contains(&source.id),
                 })

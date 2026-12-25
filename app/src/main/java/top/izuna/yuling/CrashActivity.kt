@@ -218,9 +218,9 @@ internal object CrashReporter {
         val abi = Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown"
         val recentLog = readRecentDiagnostics(context, 45)
         return buildString {
-            appendLine("=== 屿灵 Crash Report ===")
+            appendLine("=== folia-xinxin Crash Report ===")
             appendLine("kind=$kind")
-            appendLine("app=屿灵 v$versionName ($versionCode)")
+            appendLine("app=folia-xinxin v$versionName ($versionCode)")
             appendLine("abi=$abi android=${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
             appendLine("device=${Build.MANUFACTURER} ${Build.MODEL} (${Build.HARDWARE})")
             appendLine("captured_at=${formatTime(System.currentTimeMillis())}")
@@ -299,7 +299,7 @@ class CrashActivity : ComponentActivity() {
 
     private fun copyReport(text: String) {
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-        cm.setPrimaryClip(ClipData.newPlainText("屿灵 崩溃日志", text))
+        cm.setPrimaryClip(ClipData.newPlainText("folia-xinxin 崩溃日志", text))
     }
 
     private fun shareReport(file: File?, report: String) {
@@ -308,14 +308,14 @@ class CrashActivity : ComponentActivity() {
             Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
                 putExtra(Intent.EXTRA_STREAM, uri)
-                putExtra(Intent.EXTRA_SUBJECT, "屿灵 崩溃日志")
+                putExtra(Intent.EXTRA_SUBJECT, "folia-xinxin 崩溃日志")
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
         } else {
             Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
                 putExtra(Intent.EXTRA_TEXT, report)
-                putExtra(Intent.EXTRA_SUBJECT, "屿灵 崩溃日志")
+                putExtra(Intent.EXTRA_SUBJECT, "folia-xinxin 崩溃日志")
             }
         }
         startActivity(Intent.createChooser(shareIntent, "分享崩溃日志"))

@@ -673,8 +673,7 @@ impl Playback {
                 && status.state != PlayerState::Ended
                 && status.duration > 0.0
                 && status.position + 3.0 >= status.duration
-                && (status.state == PlayerState::Playing
-                    || (status.state == PlayerState::Paused && self.want_play));
+                && (status.state == PlayerState::Playing || (status.state == PlayerState::Paused && self.want_play));
             let track = self.queue.current().map_or(0, |track| track.id);
             if tail {
                 // A playing track advances ~0.25 s per poll, so only a tail that truly stopped
@@ -710,9 +709,8 @@ impl Playback {
             // Nothing moved for eight seconds while playback is still wanted: the transport is
             // frozen, not paused by anyone. Move on instead of waiting for an `Ended` that a
             // wedged decoder will never produce.
-            let wants = self.want_play
-                && !self.loading
-                && matches!(status.state, PlayerState::Playing | PlayerState::Paused);
+            let wants =
+                self.want_play && !self.loading && matches!(status.state, PlayerState::Playing | PlayerState::Paused);
             if wants {
                 let moved = (status.position - self.stuck_position).abs() > 0.05;
                 if self.stuck_track == track && !moved {

@@ -849,9 +849,10 @@ impl Paint<'_> {
         if line.is_chorus {
             self.chorus(frame, &placed, width, measured.height(active) * scale);
         }
-        let hue = self.ctx.rainbow.then(|| {
-            super::rainbow::PALETTE[(self.ctx.rainbow_base + visual.index) % super::rainbow::PALETTE.len()]
-        });
+        let hue = self
+            .ctx
+            .rainbow
+            .then(|| super::rainbow::PALETTE[(self.ctx.rainbow_base + visual.index) % super::rainbow::PALETTE.len()]);
         let mut word = color(hue.unwrap_or(theme.primary), 0.98);
         if line.is_chorus && hue.is_none() {
             word = ink::mix(word, color(theme.accent, 1.0), 0.48);

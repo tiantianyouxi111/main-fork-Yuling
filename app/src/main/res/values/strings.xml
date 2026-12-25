@@ -2,10 +2,10 @@
 <resources>
     <string name="permission_storage_title">Allow access to music</string>
     <string name="permission_storage_category">Local music · File access</string>
-    <string name="permission_storage_return">After allowing access, return to 屿灵 to continue.</string>
-    <string name="permission_storage_body">屿灵 reads the music folder you choose, including lyric files next to the songs. Allow access to all files in system settings.</string>
+    <string name="permission_storage_return">After allowing access, return to folia-xinxin to continue.</string>
+    <string name="permission_storage_body">folia-xinxin reads the music folder you choose, including lyric files next to the songs. Allow access to all files in system settings.</string>
     <string name="permission_storage_action">Open settings</string>
-    <string name="permission_storage_legacy_body">屿灵 reads the music folder you choose, including lyric files next to the songs. Allow storage access.</string>
+    <string name="permission_storage_legacy_body">folia-xinxin reads the music folder you choose, including lyric files next to the songs. Allow storage access.</string>
     <string name="permission_storage_legacy_action">Allow storage</string>
     <string name="permission_notification_body">Notifications keep playback controls on the lock screen and in the notification shade.</string>
     <string name="permission_notification_action">Allow notifications</string>

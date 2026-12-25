@@ -364,11 +364,7 @@ fn embed_metadata(path: &Path, title: &str, artist: &str, album: &str, cover: Op
         tag.set_album(album.to_owned());
     }
     if let Some(bytes) = cover {
-        let mime = if bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47]) {
-            MimeType::Png
-        } else {
-            MimeType::Jpeg
-        };
+        let mime = if bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47]) { MimeType::Png } else { MimeType::Jpeg };
         let mut cursor = Cursor::new(bytes);
         if let Ok(mut pic) = Picture::from_reader(&mut cursor) {
             pic.set_pic_type(PictureType::CoverFront);

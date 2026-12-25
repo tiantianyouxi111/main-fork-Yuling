@@ -1,8 +1,8 @@
 //! Rhine archive for phone and Pad viewports. Owns camera, gestures, extraction and
 //! docking independently of the card wall. Emits one coherent pose/typography/menu snapshot.
-use super::rhine_math::{ease, settle, soft_stop, Pose, Q, V};
+use super::rhine_math::{Pose, Q, V, ease, settle, soft_stop};
 use super::rhine_mesh::{BOTTOM, LEFT, PRINT_Z, RIGHT, THICK, TOP};
-use super::rhine_wave::{ambient, Sightline, Wave, BROWSE_STRENGTH, COVER_OCCLUSION, PEAK};
+use super::rhine_wave::{BROWSE_STRENGTH, COVER_OCCLUSION, PEAK, Sightline, Wave, ambient};
 use super::*;
 // 0: original glass, 1: matte archive, 2: theme-tinted glass with 12% transmission.
 const ARCHIVE_MATERIAL: f32 = 4.; // 2% glass rim around a full-thickness opaque album core
@@ -2033,7 +2033,9 @@ mod tests {
         }
         let rebuilds = cached.topology_revision - before;
         assert!(rebuilds < moving_frames / 2, "{rebuilds} rebuilds for {moving_frames} moving frames");
-        println!("Rhine camera: {rebuilds} candidate rebuilds / {moving_frames} moving frames (old path rebuilt each moving frame)");
+        println!(
+            "Rhine camera: {rebuilds} candidate rebuilds / {moving_frames} moving frames (old path rebuilt each moving frame)"
+        );
     }
 
     #[test]

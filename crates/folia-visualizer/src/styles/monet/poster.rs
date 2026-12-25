@@ -852,13 +852,7 @@ fn playback_spectrum<'a>(scene: &Scene<'a>) -> (f64, [f64; 5], &'a [u8]) {
     (f64::from(audio.power), bands, raw)
 }
 
-fn draw_audio(
-    frame: &mut Frame,
-    rect: Rectangle,
-    scene: &Scene<'_>,
-    line: bool,
-    progress: f32,
-) {
+fn draw_audio(frame: &mut Frame, rect: Rectangle, scene: &Scene<'_>, line: bool, progress: f32) {
     if scene.preview {
         draw_static_audio(frame, rect, scene, line, progress);
     } else {
@@ -891,13 +885,7 @@ fn draw_static_audio(frame: &mut Frame, rect: Rectangle, scene: &Scene<'_>, line
 }
 
 /// The playing spectrum. `t` is the playback position in milliseconds, so a pause holds the frame.
-fn draw_live_audio(
-    frame: &mut Frame,
-    rect: Rectangle,
-    scene: &Scene<'_>,
-    line: bool,
-    progress: f32,
-) {
+fn draw_live_audio(frame: &mut Frame, rect: Rectangle, scene: &Scene<'_>, line: bool, progress: f32) {
     let (power, bands, raw) = playback_spectrum(scene);
     let millis = scene.time * 1000.0;
     let level = super::spectrum::energy(power);

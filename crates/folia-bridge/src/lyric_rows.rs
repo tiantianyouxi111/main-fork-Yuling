@@ -78,13 +78,7 @@ pub(crate) fn cover(text: &str, line_start: f64, line_end: f64, words: &[(String
     let last_word_end = words.last().map_or(line_end, |(_, _, end)| *end);
     let last_covered_end_ms = end_times.iter().copied().max();
     let word_end_ms = last_covered_end_ms.unwrap_or_else(|| ms(last_word_end));
-    Rows {
-        times,
-        ends,
-        end_times,
-        word_end_ms,
-        line_end_ms: ms(line_end.max(last_word_end)).max(word_end_ms),
-    }
+    Rows { times, ends, end_times, word_end_ms, line_end_ms: ms(line_end.max(last_word_end)).max(word_end_ms) }
 }
 
 #[cfg(test)]
@@ -145,11 +139,7 @@ mod tests {
     #[test]
     fn keeps_earliest_start_when_leading_words_miss() {
         let text = "糖果派对";
-        let words = vec![
-            ("XX".to_owned(), 0.5, 0.8),
-            ("糖果".to_owned(), 0.8, 1.2),
-            ("派对".to_owned(), 1.2, 1.6),
-        ];
+        let words = vec![("XX".to_owned(), 0.5, 0.8), ("糖果".to_owned(), 0.8, 1.2), ("派对".to_owned(), 1.2, 1.6)];
         let rows = cover(text, 0.5, 1.6, &words);
         assert_eq!(rows.times, vec![500, 1200]);
         assert_eq!(*rows.ends.last().unwrap(), chars(text));
@@ -159,11 +149,8 @@ mod tests {
     #[test]
     fn covers_trailing_unmatched_words_and_keeps_end_times() {
         let text = "握住我的手";
-        let words = vec![
-            ("握住".to_owned(), 1.0, 1.4),
-            ("我的".to_owned(), 1.4, 1.8),
-            ("手不匹配".to_owned(), 1.8, 2.8),
-        ];
+        let words =
+            vec![("握住".to_owned(), 1.0, 1.4), ("我的".to_owned(), 1.4, 1.8), ("手不匹配".to_owned(), 1.8, 2.8)];
         let rows = cover(text, 1.0, 2.8, &words);
         assert_eq!(*rows.ends.last().unwrap(), chars(text));
         assert_eq!(rows.times.len(), rows.end_times.len());

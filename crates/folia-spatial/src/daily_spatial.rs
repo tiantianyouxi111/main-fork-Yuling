@@ -441,11 +441,7 @@ pub fn step(id: i64, dt: f32, w: f32, h: f32, out: &mut [f32]) -> bool {
     }
     // Publish only the small hit-test snapshot. UI picking cannot wait for sort/projection.
     if let Ok(mut hit) = entry.hit.lock() {
-        if scene.is_portrait {
-            hit.update_rhine(out)
-        } else {
-            hit.update(&scene.landscape, out)
-        }
+        if scene.is_portrait { hit.update_rhine(out) } else { hit.update(&scene.landscape, out) }
     }
     true
 }

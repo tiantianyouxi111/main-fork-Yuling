@@ -281,8 +281,12 @@ fn build(document: Document) -> Lyrics {
             let from_head = |map: &HashMap<String, String>| draft.key.as_ref().and_then(|key| map.get(key)).cloned();
             let non_empty = |text: String| Some(text.trim().to_owned()).filter(|text| !text.is_empty());
             let is_chorus = draft.song_part.as_ref().is_some_and(|part| part.trim().eq_ignore_ascii_case("chorus"));
-            let background_vocals =
+            let background_vocals: Vec<BackgroundVocal> =
                 draft.background.into_iter().filter_map(|vocal| background(vocal, start, end)).collect();
+            // TTML `x-bg` background vocals used to be parsed but never shown by any renderer.
+            // Append them to the visible lyric wrapped in full-width parentheses, with matching
+            // timed words so karaoke styles (Monet, Cadenza, Diorama, ...) highlight them in sync.
+            let (text, words, end) = append_background_vocals(text, words, end, &background_vocals);
             Some(Line {
                 words,
                 start,
@@ -299,6 +303,47 @@ fn build(document: Document) -> Lyrics {
         })
         .collect();
     Lyrics { lines: align::finish(fold_agents(lines), &[], &[]), word_timed, ..Lyrics::default() }
+}
+
+fn append_background_vocals(
+    mut text: String,
+    mut words: Vec<Word>,
+    mut end: f64,
+    vocals: &[BackgroundVocal],
+) -> (String, Vec<Word>, f64) {
+    for vocal in vocals {
+        let cleaned = strip_outer_parentheses(vocal.text.trim());
+        if cleaned.is_empty() {
+            continue;
+        }
+        let vocal_start = vocal.start.max(0.0);
+        let vocal_end = vocal.end.max(vocal_start);
+        text.push('（');
+        text.push_str(cleaned);
+        text.push('）');
+        let mut vocal_words =
+            if vocal.words.is_empty() { words::spread(cleaned, vocal_start, vocal_end) } else { vocal.words.clone() };
+        if let Some(first) = vocal_words.first_mut() {
+            first.text.insert(0, '（');
+            first.start = first.start.min(vocal_start);
+        }
+        if let Some(last) = vocal_words.last_mut() {
+            last.text.push('）');
+            last.end = last.end.max(vocal_end);
+        }
+        words.extend(vocal_words);
+        end = end.max(vocal_end);
+    }
+    (text, words, end)
+}
+
+fn strip_outer_parentheses(text: &str) -> &str {
+    for (open, close) in [('（', '）'), ('(', ')')] {
+        if let Some(inner) = text.strip_prefix(open).and_then(|value| value.strip_suffix(close)) {
+            return inner.trim();
+        }
+    }
+    text.trim()
 }
 
 fn background(draft: DraftLine, fallback_start: f64, fallback_end: f64) -> Option<BackgroundVocal> {
@@ -421,5 +466,24 @@ fn entity(name: &str) -> &'static str {
         "quot" => "\"",
         "apos" => "'",
         _ => "",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn background_vocals_are_wrapped_in_parentheses_with_timed_words() {
+        let xml = r#"<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata" xmlns:tts="http://www.w3.org/ns/ttml#styling" xmlns:itunes="http://music.apple.com/lyric-ttml-internal" timing="Word"><body><div><p begin="1s" end="4s"><span begin="1s" end="1.5s">我</span><span begin="1.5s" end="2s">爱</span><span begin="2s" end="2.5s">你</span><span ttm:role="x-bg" begin="2.5s" end="3.5s"><span begin="2.5s" end="3s">啊</span><span begin="3s" end="3.5s">爱</span></span></p></div></body></tt>"#;
+        let lyrics = parse(xml);
+        assert_eq!(lyrics.lines.len(), 1);
+        let line = &lyrics.lines[0];
+        assert_eq!(line.text, "我爱你（啊爱）");
+        assert_eq!(line.background_vocals.len(), 1);
+        let joined: String = line.words.iter().map(|word| word.text.as_str()).collect();
+        assert_eq!(joined, "我爱你（啊爱）");
+        assert_eq!(line.words.last().unwrap().end, 3.5);
+        assert!(line.end >= 3.5);
     }
 }

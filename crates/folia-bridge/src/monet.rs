@@ -49,15 +49,8 @@ pub struct AudioLevels {
 }
 
 impl AudioLevels {
-    pub const SILENT: Self = Self {
-        power: 0.0,
-        bass: 0.0,
-        low_mid: 0.0,
-        mid: 0.0,
-        vocal: 0.0,
-        treble: 0.0,
-        has_spectrum: false,
-    };
+    pub const SILENT: Self =
+        Self { power: 0.0, bass: 0.0, low_mid: 0.0, mid: 0.0, vocal: 0.0, treble: 0.0, has_spectrum: false };
 }
 
 impl From<folia_core::AudioFrame> for AudioLevels {
@@ -278,13 +271,11 @@ impl Poster {
         }
         let (surface, adapter) = chosen.ok_or_else(|| last_err.unwrap_or_else(|| "no wgpu adapter".into()))?;
         let info = adapter.get_info();
-        let limits = wgpu::Limits::downlevel_defaults()
-            .using_resolution(adapter.limits())
-            .using_alignment(adapter.limits());
+        let limits =
+            wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()).using_alignment(adapter.limits());
         tracing::info!(adapter = %info.name, backend = ?info.backend, width, height, "wgpu adapter selected");
-        let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor { required_limits: limits, ..Default::default() })
-            .await?;
+        let (device, queue) =
+            adapter.request_device(&wgpu::DeviceDescriptor { required_limits: limits, ..Default::default() }).await?;
         device.on_uncaptured_error(Arc::new(|error| {
             tracing::error!(%error, "wgpu uncaptured error");
         }));
@@ -428,15 +419,12 @@ impl Poster {
             return Ok(status);
         }
         if matches!(self.style, Style::Cadenza | Style::Diorama) {
-            if !playing
-                && self.presented == Some(key)
-                && self.ticker_lyrics.is_none()
-                && self.ticker_bounds.is_none()
-            {
+            if !playing && self.presented == Some(key) && self.ticker_lyrics.is_none() && self.ticker_bounds.is_none() {
                 return Ok(status | 64);
             }
             let audio = if playing { self.spectrum.sample(input) } else { AudioFrame::SILENT };
-            let theme = if dark { Theme::MIDNIGHT } else { Theme { background: Rgb::hex(0xf9f7f3), ..Theme::DAYLIGHT } };
+            let theme =
+                if dark { Theme::MIDNIGHT } else { Theme { background: Rgb::hex(0xf9f7f3), ..Theme::DAYLIGHT } };
             let appearance = folia_visualizer::MonetAppearance {
                 shell_capsule: false,
                 native_ticker: false,
@@ -887,9 +875,7 @@ pub extern "system" fn Java_top_izuna_yuling_MonetView_attach(
     let poster = tokio::runtime::Builder::new_current_thread()
         .build()
         .ok()
-        .and_then(|rt| {
-            rt.block_on(Poster::new(window, w, h)).map_err(|e| tracing::error!(%e, "Monet surface")).ok()
-        });
+        .and_then(|rt| rt.block_on(Poster::new(window, w, h)).map_err(|e| tracing::error!(%e, "Monet surface")).ok());
     let ready = poster.is_some();
     POSTER.set(poster);
     ready.into()

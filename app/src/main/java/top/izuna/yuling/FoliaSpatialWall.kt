@@ -23,7 +23,9 @@ import kotlinx.coroutines.withContext
 @Composable
 internal fun FoliaSpatialWall(bridge: FoliaBridge,items: List<WallItem>,shell: Shell,
     onOpen: (WallItem)->Unit,onPlayTracks: (List<LibraryTrack>, Int)->Unit,onToggle: ()->Unit,action: (() -> Unit)->Unit,bottomInset: Dp = 0.dp,onFramePresented: () -> Unit = {},onCollectionVisible: (Boolean) -> Unit = {},
-    savedCollectionKey: String? = null,savedCollectionStyle: Int = 2,onCollectionStateChanged: (String?, Int) -> Unit = { _, _ -> }) {
+    savedCollectionKey: String? = null,savedCollectionStyle: Int = 2,onCollectionStateChanged: (String?, Int) -> Unit = { _, _ -> },
+    layoutMode: String = "wall", homeLoading: Boolean = false, homeError: String = "", scanRunning: Boolean = false) {
+    val gridMode = layoutMode == "grid"
     val context=LocalContext.current
     val store=remember { context.getSharedPreferences("spatial-map",0) }
     var hidden by remember { mutableStateOf(store.getStringSet("hidden",emptySet())!!.toSet()) }
@@ -91,10 +93,19 @@ internal fun FoliaSpatialWall(bridge: FoliaBridge,items: List<WallItem>,shell: S
     var openCollectionRequest by remember { mutableStateOf<Pair<Int, String>?>(null) }
     var insideCollection by remember { mutableStateOf(false) }
     var insideAlbum by remember { mutableStateOf(false) }
+    // 网格模式下打开合集：不再挂 Rust 墙面，直接用同一个 Rust 封面流 + 合集操作面板。
+    var gridCollectionItem by remember { mutableStateOf<WallItem?>(null) }
+    fun openGridCollection(key: String) {
+        lookup.value[key]?.let { item ->
+            collections.request(item.key, item.title, item.url)
+            gridCollectionItem = item
+        }
+    }
     val homeFrost = rememberFrostBackdrop()
     val dark = LocalFoliaDark.current
     val navigation = LocalCornerNavigation.current
-    val homeSession = remember(spatialItems, playingKey) {
+    val phoneLayout = LocalDeviceLayout.current == DeviceLayout.PHONE
+    val homeSession = remember(spatialItems, playingKey, gridMode, phoneLayout) {
         if (spatialItems.isEmpty()) null else SearchSession(
             items = spatialItems,
             playingKey = playingKey,
@@ -103,7 +114,8 @@ internal fun FoliaSpatialWall(bridge: FoliaBridge,items: List<WallItem>,shell: S
             onActivateItem = { item ->
                 if (item.collection) {
                     lookup.value[item.key]?.let { collections.request(it.key, it.title, it.url) }
-                    scope.launch {
+                    if (gridMode || phoneLayout) openGridCollection(item.key)
+                    else scope.launch {
                         kotlinx.coroutines.delay(110)
                         openCollectionRequest = (++openCollectionNonce) to item.key
                     }
@@ -114,28 +126,87 @@ internal fun FoliaSpatialWall(bridge: FoliaBridge,items: List<WallItem>,shell: S
             onPlayOnline = onPlayTracks,
         )
     }
-    DisposableEffect(navigation, homeSession, insideCollection, insideAlbum) {
-        val visibleHome = if (!insideCollection && !insideAlbum) homeSession else null
+    DisposableEffect(navigation, homeSession, insideCollection, insideAlbum, gridCollectionItem) {
+        val visibleHome = if (!insideCollection && !insideAlbum && gridCollectionItem == null) homeSession else null
         navigation?.homeSearchSession = visibleHome
         onDispose {
             if (navigation?.homeSearchSession === visibleHome) navigation?.homeSearchSession = null
         }
     }
     LaunchedEffect(navigation?.searchOpen) {
-        if (navigation?.searchOpen == true && !insideCollection && !insideAlbum) {
+        if (navigation?.searchOpen == true && !insideCollection && !insideAlbum && gridCollectionItem == null) {
             visible.filter { it.kind !in setOf("song", "explore-song", "fm") }.forEach {
                 collections.request(it.key, it.title, it.url)
             }
         }
     }
-    Box(Modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxSize().frostSource(homeFrost)) {
+    if (gridMode || phoneLayout) {
+        Box(Modifier.fillMaxSize()) {
+            if (gridMode) {
+                FoliaGridHome(
+                    bridge = bridge,
+                    items = visible,
+                    dark = dark,
+                    bottomInset = bottomInset,
+                    focusRequest = focusRequest,
+                    homeLoading = homeLoading,
+                    homeError = homeError,
+                    scanRunning = scanRunning,
+                    interactive = gridCollectionItem == null,
+                    onActivate = { item ->
+                        if (item.kind in setOf("song", "explore-song", "fm")) {
+                            onOpen(item)
+                        } else {
+                            openGridCollection(item.key)
+                        }
+                    },
+                )
+            } else {
+                // 手机端墙面不走 OpenGL 地图舞台：直接铺一层 Compose 错落封面墙，
+                // 避免部分手机驱动上 EGL/GLES 初始化失败显示「地图渲染初始化失败」。
+                FoliaPhoneWall(
+                    bridge = bridge,
+                    items = visible,
+                    dark = dark,
+                    bottomInset = bottomInset,
+                    playingKey = playingKey,
+                    focusRequest = focusRequest,
+                    interactive = gridCollectionItem == null,
+                    onActivate = { item ->
+                        if (item.kind in setOf("song", "explore-song", "fm")) {
+                            onOpen(item)
+                        } else {
+                            openGridCollection(item.key)
+                        }
+                    },
+                )
+            }
+            gridCollectionItem?.let { target ->
+                key(target.key) {
+                    GridCollectionPage(
+                        bridge = bridge,
+                        cache = collections,
+                        item = target,
+                        fallbackCover = target.url,
+                        dark = dark,
+                        bottomInset = bottomInset,
+                        onBack = { gridCollectionItem = null },
+                        onPlayTracks = onPlayTracks,
+                        action = action,
+                    )
+                }
+            }
+        }
+    } else Box(Modifier.fillMaxSize().frostSource(homeFrost)) {
             SpatialMap(
                 bottomInset=bottomInset,
                 onFramePresented={ homeFrost.sourceFramePresented(); onFramePresented() },
                 items=spatialItems,
                 dark=dark,playingKey=playingKey,playing=shell.playback.state==TransportState.PLAYING,
-                onCollectionVisible={ insideCollection=it; onCollectionVisible(it) },
+                onCollectionVisible={ visibleNow ->
+                    insideCollection = visibleNow
+                    onCollectionVisible(visibleNow)
+                },
                 onAlbumVisible={ insideAlbum=it },
                 savedCollectionKey=savedCollectionKey,
                 savedCollectionStyle=savedCollectionStyle,
@@ -201,6 +272,5 @@ internal fun FoliaSpatialWall(bridge: FoliaBridge,items: List<WallItem>,shell: S
                     }
                 },
             )
-        }
     }
 }

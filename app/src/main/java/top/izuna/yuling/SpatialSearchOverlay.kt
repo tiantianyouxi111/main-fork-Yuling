@@ -37,6 +37,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -108,12 +110,36 @@ internal fun SpatialSearchBubble(
     var query by remember { mutableStateOf("") }
     var scope by remember { mutableStateOf(SearchScope.CURRENT) }
     var onlineSnapshot by remember { mutableStateOf(SearchSnapshot(false, "", "", emptyList(), false, 0)) }
+    val context = LocalContext.current
+    val app = FoliaApp.from(context)
+    app.appearanceVersion
+    val liquidEnabled = app.displaySettings.liquidGlassEnabled
+    val density = LocalDensity.current.density
+    var searchHistory by remember { mutableStateOf(SearchHistory.list(context)) }
+    var historyNotice by remember { mutableStateOf<String?>(null) }
     val trimmed = query.trim()
+
+    fun saveQuery(raw: String) {
+        val q = raw.trim()
+        if (q.isNotEmpty()) {
+            searchHistory = SearchHistory.add(context, q)
+            historyNotice = null
+        }
+    }
+
+    LaunchedEffect(historyNotice) {
+        if (historyNotice != null) {
+            delay(1700)
+            historyNotice = null
+        }
+    }
 
     if (open) BackHandler { keyboard?.hide(); onDismiss() }
     LaunchedEffect(open) {
         if (open) {
             query = ""
+            searchHistory = SearchHistory.list(context)
+            historyNotice = null
             // Empty home wall (local library / custom sources) goes straight to online search.
             scope = if (items.isEmpty()) SearchScope.ONLINE else SearchScope.CURRENT
         } else {
@@ -192,11 +218,17 @@ internal fun SpatialSearchBubble(
                     alpha = bubbleAlpha
                 },
         ) {
+            val glassRadiusPx = radius * density
             Box(
                 Modifier.offset(r.left.dp, r.top.dp)
                     .size(r.width.coerceAtLeast(1f).dp, r.height.coerceAtLeast(1f).dp)
                     .clip(RoundedCornerShape(radius.dp))
-                    .frostedBackdrop(backdrop, dark)
+                    .frostedBackdrop(
+                        backdrop, dark,
+                        lens = liquidEnabled,
+                        cornerRadiusPx = glassRadiusPx,
+                        refracting = !morphing || p > 0.97f,
+                    )
                     .then(
                         if (!open && showRestingPill) {
                             // Intercept in Initial pass so fading-out BasicTextField/list never swallows a mid-collapse tap.
@@ -211,6 +243,15 @@ internal fun SpatialSearchBubble(
                         }
                     ),
             ) {
+                if (liquidEnabled) {
+                    Box(Modifier.matchParentSize().liquidGlassSurface(
+                        enabled = true,
+                        dark = dark,
+                        cornerRadiusPx = glassRadiusPx,
+                        seed = 6.3f,
+                    ))
+                    Box(Modifier.matchParentSize().liquidGlassFinish(dark = dark, cornerRadiusPx = glassRadiusPx))
+                }
                 if (iconFade > 0.01f) {
                     Row(
                         Modifier.fillMaxSize()
@@ -280,6 +321,7 @@ internal fun SpatialSearchBubble(
                             cursorBrush = SolidColor(colors.primary),
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                             keyboardActions = KeyboardActions(onSearch = {
+                                if (trimmed.isNotEmpty()) saveQuery(trimmed)
                                 if (scope == SearchScope.CURRENT && matched.isNotEmpty()) {
                                     keyboard?.hide()
                                     onDismiss()
@@ -326,6 +368,88 @@ internal fun SpatialSearchBubble(
                 )
             }
 
+            if (trimmed.isEmpty() && searchHistory.isNotEmpty()) {
+                // 历史搜索：最近搜索横向排列，点按回填，长按删除单条，右上角可全部删除。
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            "搜索历史",
+                            color = colors.onSurfaceVariant,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            historyNotice ?: "长按可删除",
+                            color = if (historyNotice != null) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.55f),
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Box(
+                            Modifier.clip(CircleShape)
+                                .springPress().clickable(role = Role.Button, onClickLabel = "全部删除") {
+                                    searchHistory = SearchHistory.clear(context)
+                                    historyNotice = "已全部删除"
+                                }
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                "全部删除",
+                                color = colors.error.copy(alpha = 0.86f),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                    }
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        searchHistory.forEach { entry ->
+                            Box(
+                                Modifier.widthIn(max = 168.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.onSurface.copy(alpha = 0.07f))
+                                    .pointerInput(entry, scope, items) {
+                                        detectTapGestures(
+                                            onTap = {
+                                                val localHit = items.any {
+                                                    it.name.contains(entry, ignoreCase = true) ||
+                                                        it.singer.contains(entry, ignoreCase = true)
+                                                }
+                                                query = entry
+                                                searchHistory = SearchHistory.add(context, entry)
+                                                historyNotice = null
+                                                if (scope == SearchScope.CURRENT && !localHit) scope = SearchScope.ONLINE
+                                                keyboard?.hide()
+                                            },
+                                            onLongPress = {
+                                                searchHistory = SearchHistory.remove(context, entry)
+                                                historyNotice = "已删除「${entry.take(10)}」"
+                                            },
+                                        )
+                                    }
+                                    .padding(horizontal = 11.dp, vertical = 6.dp),
+                            ) {
+                                Text(
+                                    entry,
+                                    color = colors.onSurface.copy(alpha = 0.82f),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             if (scope == SearchScope.CURRENT) {
                 if (matched.isEmpty()) {
                     Text(
@@ -369,6 +493,7 @@ internal fun SpatialSearchBubble(
                                         .clip(RoundedCornerShape(14.dp))
                                         .background(colors.primary.copy(alpha = 0.06f))
                                         .springPress().clickable(role = Role.Button, onClickLabel = "跳转到该歌手第一首") {
+                                            saveQuery(trimmed)
                                             keyboard?.hide()
                                             onDismiss()
                                             onJumpToIndex(hits.first().index)
@@ -393,6 +518,7 @@ internal fun SpatialSearchBubble(
                                     .clip(RoundedCornerShape(14.dp))
                                     .background(if (isPlaying) colors.primary.copy(alpha = 0.12f) else Color.Transparent)
                                     .clickable {
+                                        saveQuery(trimmed)
                                         keyboard?.hide()
                                         onDismiss()
                                         onJumpToIndex(hit.index)
@@ -428,6 +554,7 @@ internal fun SpatialSearchBubble(
                                             role = Role.Button,
                                             onClickLabel = if (hit.item.collection) "打开" else "播放",
                                         ) {
+                                            saveQuery(trimmed)
                                             keyboard?.hide()
                                             onDismiss()
                                             if (!hit.item.collection) onJumpToIndex(hit.index)
@@ -473,6 +600,7 @@ internal fun SpatialSearchBubble(
                                     Modifier.fillMaxWidth()
                                         .clip(RoundedCornerShape(14.dp))
                                         .clickable {
+                                            saveQuery(trimmed)
                                             keyboard?.hide()
                                             onDismiss()
                                             onPlayOnline(onlineSnapshot.tracks, index)

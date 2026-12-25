@@ -5,7 +5,7 @@ mod dust;
 mod jni;
 
 use dust::Dust;
-use jni::{array_length, Critical, Env, JObject};
+use jni::{Critical, Env, JObject, array_length};
 
 unsafe fn dust<'a>(handle: i64) -> Option<&'a mut Dust> {
     (handle as *mut Dust).as_mut()

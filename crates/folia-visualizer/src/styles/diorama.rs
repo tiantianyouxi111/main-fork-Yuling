@@ -88,10 +88,7 @@ struct Station {
 
 impl Station {
     fn local(self, right: f32, up: f32, ahead: f32) -> V3 {
-        self.pos
-            .add(self.right.mul(right))
-            .add(self.up.mul(up))
-            .add(self.forward.mul(ahead))
+        self.pos.add(self.right.mul(right)).add(self.up.mul(up)).add(self.forward.mul(ahead))
     }
 }
 
@@ -173,11 +170,15 @@ impl MetricCache {
         let mut ends = Vec::new();
         for (byte, ch) in line.text.char_indices() {
             let end = byte + ch.len_utf8();
-            let x0 = shaped.glyphs.iter()
+            let x0 = shaped
+                .glyphs
+                .iter()
                 .filter(|glyph| glyph.start < end && glyph.end > byte)
                 .map(|glyph| glyph.x)
                 .fold(f32::INFINITY, f32::min);
-            let x1 = shaped.glyphs.iter()
+            let x1 = shaped
+                .glyphs
+                .iter()
                 .filter(|glyph| glyph.start < end && glyph.end > byte)
                 .map(|glyph| glyph.x + glyph.width)
                 .fold(f32::NEG_INFINITY, f32::max);
@@ -190,11 +191,7 @@ impl MetricCache {
             starts.push(start);
             ends.push(stop);
         }
-        let metrics = LineMetrics {
-            starts,
-            ends,
-            total: (shaped.width / px).max(0.1),
-        };
+        let metrics = LineMetrics { starts, ends, total: (shaped.width / px).max(0.1) };
         if self.lines.len() <= index {
             self.lines.resize(index + 1, None);
         }
@@ -319,22 +316,14 @@ impl Cache {
     /// High-res rainbow raster for the active line; the caller scales the bucket image by the
     /// exact font ratio and clips it to the sung prefix, so each frame costs one or two images
     /// instead of one shaped text call per glyph.
-    fn rainbow_raster(
-        &mut self,
-        line: &Line,
-        px: f32,
-        offset: usize,
-        scene: &Scene<'_>,
-    ) -> Option<&Raster> {
+    fn rainbow_raster(&mut self, line: &Line, px: f32, offset: usize, scene: &Scene<'_>) -> Option<&Raster> {
         let bucket = rainbow_bucket(px);
         let px_key = bucket.to_bits();
         let tint_key = rainbow_key(scene, offset);
         let start = line.start.to_bits();
         if !self.rasters.iter().any(|entry| entry.line_start == start && entry.px == px_key && entry.tint == tint_key) {
-            let colors: Vec<iced_core::Color> = rainbow::cycle(scene, offset)
-                .into_iter()
-                .map(|c| iced_core::Color::from_rgb8(c.r, c.g, c.b))
-                .collect();
+            let colors: Vec<iced_core::Color> =
+                rainbow::cycle(scene, offset).into_iter().map(|c| iced_core::Color::from_rgb8(c.r, c.g, c.b)).collect();
             if let Some(raster) = raster_rainbow_line(&line.text, bucket, &colors) {
                 if self.rasters.len() >= 36 {
                     self.rasters.remove(0);
@@ -350,19 +339,11 @@ impl Cache {
 
     /// Plain theme-ink raster of the unsung suffix (from `from_byte` to end), cached for the
     /// current suffix length so per-character progress never re-shapes on every frame.
-    fn suffix_raster(
-        &mut self,
-        line: &Line,
-        from_byte: usize,
-        px: f32,
-        _scene: &Scene<'_>,
-    ) -> Option<&Raster> {
+    fn suffix_raster(&mut self, line: &Line, from_byte: usize, px: f32, _scene: &Scene<'_>) -> Option<&Raster> {
         let bucket = rainbow_bucket(px);
         let px_key = bucket.to_bits();
         let tint = Rgb::hex(0xFFFFFF);
-        let key = 0x4000_0000u32
-            | ((tint.r > 150) as u32) << 30
-            | (from_byte as u32 & 0x3FFF_FFFF);
+        let key = 0x4000_0000u32 | ((tint.r > 150) as u32) << 30 | (from_byte as u32 & 0x3FFF_FFFF);
         let start = line.start.to_bits();
         let hit = matches!(
             &self.suffix_raster,
@@ -434,8 +415,7 @@ fn build_path(count: usize, seed: u64) -> Vec<Station> {
     for i in 0..=n {
         positions.push(pos);
         let j = i as f32;
-        let yaw = MAX_YAW
-            * ((j * 0.23 + base * 0.017).sin() * 0.62 + (j * 0.11 + base * 0.041 + 1.3).sin() * 0.38);
+        let yaw = MAX_YAW * ((j * 0.23 + base * 0.017).sin() * 0.62 + (j * 0.11 + base * 0.041 + 1.3).sin() * 0.38);
         let pitch = MAX_PITCH * (j * 0.17 + base * 0.029 + 0.7).sin();
         let cp = pitch.cos();
         let dir = V3::new(yaw.sin() * cp, pitch.sin(), -yaw.cos() * cp);
@@ -660,8 +640,7 @@ fn build_cloud(_index: usize, base: u64, _place: Placement) -> Vec<CloudPoint> {
                     let fy = level as f32 / levels as f32 * 2.0 - 1.0;
                     for ring in 0..around {
                         let a = ring as f32 / around as f32 * TAU;
-                        let accent = (level == 0 && ring % 2 == 0)
-                            || (ring % 4 == 0 && level % 3 == 0);
+                        let accent = (level == 0 && ring % 2 == 0) || (ring % 4 == 0 && level % 3 == 0);
                         push(a.cos() * radius, fy * half_h, a.sin() * radius, accent);
                     }
                 }
@@ -671,12 +650,7 @@ fn build_cloud(_index: usize, base: u64, _place: Placement) -> Vec<CloudPoint> {
                         let count = 10usize;
                         for ring in 0..count {
                             let a = (ring as f32 + 0.5) / count as f32 * TAU;
-                            push(
-                                a.cos() * rr,
-                                cap * half_h,
-                                a.sin() * rr,
-                                inner == 2 && ring % 3 == 0,
-                            );
+                            push(a.cos() * rr, cap * half_h, a.sin() * rr, inner == 2 && ring % 3 == 0);
                         }
                     }
                 }
@@ -691,12 +665,7 @@ fn build_cloud(_index: usize, base: u64, _place: Placement) -> Vec<CloudPoint> {
                     for j in 0..section {
                         let b = j as f32 / section as f32 * TAU;
                         let ring = major + tube * b.cos();
-                        push(
-                            ring * a.cos(),
-                            tube * b.sin(),
-                            ring * a.sin(),
-                            i % 4 == 0 && j % 2 == 0,
-                        );
+                        push(ring * a.cos(), tube * b.sin(), ring * a.sin(), i % 4 == 0 && j % 2 == 0);
                     }
                 }
             }
@@ -708,12 +677,7 @@ fn build_cloud(_index: usize, base: u64, _place: Placement) -> Vec<CloudPoint> {
                     let y = 1.0 - 2.0 * (k + 0.5) / count as f32;
                     let radial = (1.0 - y * y).max(0.0).sqrt();
                     let a = k * 2.399_963 + scale;
-                    push(
-                        radial * a.cos() * radius,
-                        y * radius,
-                        radial * a.sin() * radius,
-                        i % 6 == 0,
-                    );
+                    push(radial * a.cos() * radius, y * radius, radial * a.sin() * radius, i % 6 == 0);
                 }
             }
         }
@@ -730,10 +694,7 @@ fn char_timings(line: &Line) -> Vec<(f64, f64)> {
     if line.words.is_empty() {
         let span = (line.end - line.start).max(0.001);
         for (i, slot) in out.iter_mut().enumerate() {
-            *slot = (
-                line.start + span * i as f64 / count as f64,
-                line.start + span * (i + 1) as f64 / count as f64,
-            );
+            *slot = (line.start + span * i as f64 / count as f64, line.start + span * (i + 1) as f64 / count as f64);
         }
         return out;
     }
@@ -779,10 +740,7 @@ fn char_timings(line: &Line) -> Vec<(f64, f64)> {
         let (from, to) = if right > left { (left, right) } else { (line.start, line.end.max(line.start + 0.001)) };
         let n = (gap_end - gap_start) as f64;
         for (slot_index, slot) in out[gap_start..gap_end].iter_mut().enumerate() {
-            *slot = (
-                from + (to - from) * slot_index as f64 / n,
-                from + (to - from) * (slot_index + 1) as f64 / n,
-            );
+            *slot = (from + (to - from) * slot_index as f64 / n, from + (to - from) * (slot_index + 1) as f64 / n);
         }
     }
     out
@@ -883,7 +841,8 @@ pub fn draw(scene: &Scene<'_>, cache: &mut Cache, frame: &mut Frame, size: Size)
     let focus_line = &lines[focus];
     let render_end = focus_line.words.last().map_or(focus_line.end, |word| word.end);
     let span = (render_end - focus_line.start).max(0.001);
-    let progress = if active_idx.is_some() { ((scene.time - focus_line.start) / span).clamp(0.0, 1.0) as f32 } else { 0.0 };
+    let progress =
+        if active_idx.is_some() { ((scene.time - focus_line.start) / span).clamp(0.0, 1.0) as f32 } else { 0.0 };
     let hold = if active_idx.is_some() && scene.time > render_end {
         (1.0 - ((scene.time - render_end) / 0.9).clamp(0.0, 1.0)) as f32
     } else {
@@ -923,7 +882,15 @@ pub fn draw(scene: &Scene<'_>, cache: &mut Cache, frame: &mut Frame, size: Size)
     let cam_forward = target.sub(cam_pos).norm();
     let cam_right = cam_forward.cross(WORLD_UP).norm();
     let cam_up = cam_right.cross(cam_forward).norm();
-    let camera = Camera { pos: cam_pos, right: cam_right, up: cam_up, forward: cam_forward, focal, width: size.width, height: size.height };
+    let camera = Camera {
+        pos: cam_pos,
+        right: cam_right,
+        up: cam_up,
+        forward: cam_forward,
+        focal,
+        width: size.width,
+        height: size.height,
+    };
 
     draw_motes(frame, &camera, &path[focus], focus, seed, time, energy, dim);
 
@@ -937,7 +904,8 @@ pub fn draw(scene: &Scene<'_>, cache: &mut Cache, frame: &mut Frame, size: Size)
         let line_metrics = cache.metrics(index, line);
         let line_units = line_metrics.total.max(0.1);
         let font_hero = font_world_base * focal / hero;
-        let line_fit = ((TARGET_FRAME_WIDTH_FRACTION * size.width) / (line_units * font_hero).max(1.0)).clamp(MIN_FIT_SCALE, 1.28);
+        let line_fit =
+            ((TARGET_FRAME_WIDTH_FRACTION * size.width) / (line_units * font_hero).max(1.0)).clamp(MIN_FIT_SCALE, 1.28);
         let font_world = font_world_base * line_fit * place.scale.sqrt();
         let center = station.local(place.offset_r, place.offset_u, 0.0);
         let Some((screen, depth, scale)) = camera.project(center) else { continue };
@@ -986,9 +954,8 @@ pub fn draw(scene: &Scene<'_>, cache: &mut Cache, frame: &mut Frame, size: Size)
     for view in &views {
         let rainbow_offset = line_rainbow_offsets.get(view.index).copied();
         if view.active {
-            let active_raster = rainbow_offset.and_then(|offset| {
-                cache.rainbow_raster(view.line, view.font_px, offset, scene).cloned()
-            });
+            let active_raster =
+                rainbow_offset.and_then(|offset| cache.rainbow_raster(view.line, view.font_px, offset, scene).cloned());
             let timings = cache.timings(view.line).to_vec();
             let mut first_unsung: Option<(usize, usize)> = None;
             if rainbow_offset.is_some() {
@@ -996,10 +963,7 @@ pub fn draw(scene: &Scene<'_>, cache: &mut Cache, frame: &mut Frame, size: Size)
                     if ch.is_whitespace() {
                         continue;
                     }
-                    let (_, end) = timings
-                        .get(idx)
-                        .copied()
-                        .unwrap_or((view.line.start, view.line.end));
+                    let (_, end) = timings.get(idx).copied().unwrap_or((view.line.start, view.line.end));
                     if scene.time >= end {
                         continue;
                     }
@@ -1007,9 +971,8 @@ pub fn draw(scene: &Scene<'_>, cache: &mut Cache, frame: &mut Frame, size: Size)
                     break;
                 }
             }
-            let suffix_raster = first_unsung.and_then(|(_, byte)| {
-                cache.suffix_raster(view.line, byte, view.font_px, scene).cloned()
-            });
+            let suffix_raster =
+                first_unsung.and_then(|(_, byte)| cache.suffix_raster(view.line, byte, view.font_px, scene).cloned());
             draw_active_text(
                 frame,
                 view,
@@ -1054,8 +1017,6 @@ pub fn draw(scene: &Scene<'_>, cache: &mut Cache, frame: &mut Frame, size: Size)
         // Paused before the first line: no lyric block yet, keep the background quiet.
     }
 }
-
-
 
 fn luminance(rgb: Rgb) -> f32 {
     0.2126 * f32::from(rgb.r) + 0.7152 * f32::from(rgb.g) + 0.0722 * f32::from(rgb.b)
@@ -1110,8 +1071,7 @@ fn beam_path(size: Size, time: f32, energy: f32, bass: f32, parity: usize, width
                 continue;
             }
             let phase = i as f32 * 1.63 + parity as f32 * 0.9;
-            let sway = (time * (0.30 + i as f32 * 0.055) + phase).sin() * 0.36
-                + (i as f32 - 2.0) * -0.065;
+            let sway = (time * (0.30 + i as f32 * 0.055) + phase).sin() * 0.36 + (i as f32 - 2.0) * -0.065;
             let inv = 1.0 / (sway * sway + 1.0).sqrt();
             let (ux, uy) = (sway * inv, inv);
             let (px, py) = (-uy, ux);
@@ -1250,7 +1210,9 @@ fn draw_mirror_ball(frame: &mut Frame, size: Size, time: f32, energy: f32, dark:
     let white = Rgb::hex(0xeaf9ff);
 
     // Suspension wire.
-    let wire = Path::new(|builder| push_thin_line(builder, Point::new(center.x, 0.0), Point::new(center.x, center.y - radius), 0.9));
+    let wire = Path::new(|builder| {
+        push_thin_line(builder, Point::new(center.x, 0.0), Point::new(center.x, center.y - radius), 0.9)
+    });
     frame.fill(&wire, color(Rgb::hex(0xcfdce8), if dark { 0.34 } else { 0.26 }));
 
     // Reflective halo and dark glass sphere.
@@ -1290,7 +1252,12 @@ fn draw_mirror_ball(frame: &mut Frame, size: Size, time: f32, energy: f32, dark:
         let p = Point::new(center.x - radius * 0.30, center.y - radius * 0.34);
         for i in 0..4u64 {
             let a = i as f32 * PI * 0.5 + 0.2;
-            push_thin_line(builder, Point::new(p.x + a.cos() * radius * 0.38, p.y + a.sin() * radius * 0.38), Point::new(p.x - a.cos() * radius * 0.38, p.y - a.sin() * radius * 0.38), 0.75);
+            push_thin_line(
+                builder,
+                Point::new(p.x + a.cos() * radius * 0.38, p.y + a.sin() * radius * 0.38),
+                Point::new(p.x - a.cos() * radius * 0.38, p.y - a.sin() * radius * 0.38),
+                0.75,
+            );
         }
     });
     frame.fill(&glint_a, color(Rgb::hex(0xffffff), (0.62 + energy * 0.18) * gain.max(0.6)));
@@ -1300,12 +1267,7 @@ fn draw_stage_bokeh(frame: &mut Frame, size: Size, time: f32, energy: f32, gain:
     let w = size.width;
     let h = size.height;
     let min_side = w.min(h);
-    let palette = [
-        Rgb::hex(0x35e6ff),
-        Rgb::hex(0xff3da8),
-        Rgb::hex(0xffb84d),
-        Rgb::hex(0x9b6cff),
-    ];
+    let palette = [Rgb::hex(0x35e6ff), Rgb::hex(0xff3da8), Rgb::hex(0xffb84d), Rgb::hex(0x9b6cff)];
     for (color_index, tint) in palette.into_iter().enumerate() {
         let path = Path::new(|builder| {
             for i in 0..7u64 {
@@ -1493,9 +1455,8 @@ fn draw_active_text(
     let roll = view.roll;
     let opacity = view.opacity.clamp(0.0, 1.0);
     let char_timing = |idx: usize| timings.get(idx).copied().unwrap_or((view.line.start, view.line.end));
-    let hue_at = |ordinal: usize| {
-        rainbow_offset.map(|offset| rainbow::color_at(scene, offset, ordinal)).unwrap_or(glowc)
-    };
+    let hue_at =
+        |ordinal: usize| rainbow_offset.map(|offset| rainbow::color_at(scene, offset, ordinal)).unwrap_or(glowc);
     frame.with_save(|frame| {
         frame.translate(Vector::new(center.x, center.y));
         frame.rotate(-roll);
@@ -1534,25 +1495,18 @@ fn draw_active_text(
             let image_width = raster.width * ratio;
             let image_height = raster.height * ratio;
             let left = origin - raster.left * ratio;
-            let bounds = Rectangle::new(
-                Point::new(left, -image_height * 0.5),
-                Size::new(image_width, image_height),
-            );
+            let bounds = Rectangle::new(Point::new(left, -image_height * 0.5), Size::new(image_width, image_height));
 
             // Full-line rainbow raster is one cached GPU image; the unsung suffix is then
             // overlaid as a cached plain-white/theme-ink raster image (image-on-image keeps the
             // layer order deterministic in iced; a text layer would sit under the image).
-            frame.draw_image(
-                bounds,
-                iced_widget::canvas::Image::new(raster.handle.clone()).opacity(0.96 * opacity),
-            );
+            frame.draw_image(bounds, iced_widget::canvas::Image::new(raster.handle.clone()).opacity(0.96 * opacity));
             if let Some((idx, _byte)) = first_unsung {
                 if let Some(suffix) = suffix_raster {
                     let suffix_width = suffix.width * ratio;
                     let suffix_height = suffix.height * ratio;
-                    let suffix_left = origin
-                        + metrics.starts.get(idx).copied().unwrap_or(0.0) * font_px
-                        - suffix.left * ratio;
+                    let suffix_left =
+                        origin + metrics.starts.get(idx).copied().unwrap_or(0.0) * font_px - suffix.left * ratio;
                     frame.draw_image(
                         Rectangle::new(
                             Point::new(suffix_left, -suffix_height * 0.5),
@@ -1620,7 +1574,13 @@ fn draw_active_text(
             };
             for (idx, (byte, _ch)) in text.char_indices().enumerate() {
                 let (start, end) = char_timing(idx);
-                let state = if time >= start && time < end { 1 } else if time >= end { 2 } else { 0 };
+                let state = if time >= start && time < end {
+                    1
+                } else if time >= end {
+                    2
+                } else {
+                    0
+                };
                 if run_state != Some(state) {
                     if let Some(previous) = run_state {
                         let left = origin + metrics.starts.get(run_start_idx).copied().unwrap_or(0.0) * font_px;

@@ -164,7 +164,9 @@ internal fun AppCornerWindows(bridge: FoliaBridge,playerInFront: Boolean,player:
                 // Separate root siblings: the modal scrim covers both idle buttons; the active
                 // window remains above the scrim, its sibling button, the player and the scene.
                 val f=navigation.cardFusion.coerceIn(0f,1f)
-                val panelWidth=(viewport.width-viewport.left-viewport.right-20f).coerceIn(50f,420f)
+                val phone=LocalDeviceLayout.current==DeviceLayout.PHONE
+                val panelWidth=if(phone) (viewport.width-viewport.left-viewport.right-12f).coerceIn(50f,520f)
+                    else (viewport.width-viewport.left-viewport.right-20f).coerceIn(50f,420f)
                 val card=navigation.playerCard
                 val buttonSize=CORNER_BUTTON_DIAMETER+(LandscapeCardButtonSize.value-CORNER_BUTTON_DIAMETER)*f
                 // Size/material use the card's existing Rust fusion channel, including
@@ -193,7 +195,7 @@ internal fun AppCornerWindows(bridge: FoliaBridge,playerInFront: Boolean,player:
                             val x=if(right) end-panelWidth else leftAnchor.floatValue
                             IntOffset(x.dp.roundToPx(),(if(right) y else topAnchor.floatValue).dp.roundToPx())
                         }.wrapContentSize(Alignment.TopStart,unbounded=true).requiredWidth(panelWidth.dp)
-                            .heightIn(max=(viewport.height-viewport.bottom-(if(right) y else topAnchor.floatValue)-10f).coerceAtLeast(50f).dp)
+                            .heightIn(max=(viewport.height-viewport.bottom-(if(right) y else topAnchor.floatValue)-(if(phone) 6f else 10f)).coerceAtLeast(50f).dp)
                             .graphicsLayer {
                                 val baseAlpha = if(hiddenAccount) 1f-f else 1f
                                 alpha = if(stageAccountHidden) 0f else baseAlpha * nebbiaAlpha
@@ -217,11 +219,12 @@ internal fun AppCornerWindows(bridge: FoliaBridge,playerInFront: Boolean,player:
                         avatar=if(right || isLocalMode || isCustomMode) null else avatar,
                         label=if(right) "设置" else if(isLocalMode) "本地音乐" else if(isCustomMode) "自定义音源" else "用户账户",
                         title=if(right) "设置" else "账户",
+                        liquidGlass=!inputHidden,
                         onPressed={if(right) settingsPressed=it else accountPressed=it},
                         onGeometryChanged={Snapshot.withoutReadObservation {layoutSignal++}},
                         onClick={if(!inputHidden) requested=if(requested==name) null else name},
                     ) {
-                        if(right) SettingsContents(bridge,dark,requested==owner,onDismiss={requested=null})
+                        if(right) SettingsContents(bridge,dark,requested==owner,frost=frost,onDismiss={requested=null})
                         else AccountContents(bridge,session,dark,avatar,requested==owner,onDismiss={requested=null})
                     }
                 }

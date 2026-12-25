@@ -103,6 +103,12 @@ final class LyricGlyphRun {
     private int perLetterCount = 0;
     private float perLetterScanFrontPx = 0f;
     private float perLetterFeatherPx = 1f;
+    /** Cached gradient for the letter currently crossed by the scan front. */
+    @Nullable private LinearGradient perLetterShader;
+    private int perLetterShaderFromColor;
+    private int perLetterShaderToColor;
+    private float perLetterShaderFeatherDrawPx = Float.NaN;
+    private float perLetterShaderFrontX = Float.NaN;
     /** Each letter's first char (and the text's length after the last); null: one piece. */
     @Nullable private int[] letterStarts;
     /** Each letter's first code point, counted in the run. */
@@ -124,6 +130,8 @@ final class LyricGlyphRun {
     private float scaleX = 1f;
     private float scaleY = 1f;
     private float translationY = 0f;
+    /** Extra rotation for the lyric line's focus character (degrees, about its centre). */
+    private float focusRotation = 0f;
     private int measuredWidth;
     private int measuredHeight;
     private int left;
@@ -172,12 +180,39 @@ final class LyricGlyphRun {
         owner.invalidate();
     }
 
+    void setFocusRotation(float degrees) {
+        float safe = Float.isFinite(degrees) ? degrees : 0f;
+        if (Math.abs(focusRotation - safe) < 0.05f) return;
+        focusRotation = safe;
+        owner.invalidate();
+    }
+
     int getLeft() {
         return left;
     }
 
     int getMeasuredWidth() {
         return measuredWidth;
+    }
+
+    int getRight() {
+        return right;
+    }
+
+    int getTop() {
+        return top;
+    }
+
+    int getBottom() {
+        return bottom;
+    }
+
+    float getTranslationY() {
+        return translationY;
+    }
+
+    float getPresentationTranslationYPx() {
+        return presentationTranslationYPx;
     }
 
     int getMeasuredHeight() {
@@ -234,10 +269,31 @@ final class LyricGlyphRun {
                              @NonNull float[] startPx,
                              @NonNull float[] endPx,
                              int count,
+                             int pendingColor,
                              float scanFrontPx,
                              float featherPx) {
         if (count < 2 || colors.length < count || startPx.length < count || endPx.length < count) {
             clearPerLetterRainbow();
+            return;
+        }
+        float safeFeather = Math.max(1f, featherPx);
+        boolean unchanged = perLetterRainbowActive
+                && perLetterCount == count
+                && !textColorWide
+                && textColor == pendingColor
+                && Math.abs(perLetterScanFrontPx - scanFrontPx) <= 0.01f
+                && Math.abs(perLetterFeatherPx - safeFeather) <= 0.01f;
+        if (unchanged) {
+            for (int i = 0; i < count; i++) {
+                if (perLetterColors[i] != colors[i]
+                        || Math.abs(perLetterStartPx[i] - startPx[i]) > 0.01f
+                        || Math.abs(perLetterEndPx[i] - endPx[i]) > 0.01f) {
+                    unchanged = false;
+                    break;
+                }
+            }
+        }
+        if (unchanged) {
             return;
         }
         if (perLetterColors.length < count) {
@@ -254,7 +310,9 @@ final class LyricGlyphRun {
         System.arraycopy(endPx, 0, perLetterEndPx, 0, count);
         perLetterCount = count;
         perLetterScanFrontPx = scanFrontPx;
-        perLetterFeatherPx = Math.max(1f, featherPx);
+        perLetterFeatherPx = safeFeather;
+        textColorWide = false;
+        textColor = pendingColor;
         perLetterRainbowActive = true;
         owner.invalidate();
     }
@@ -463,8 +521,13 @@ final class LyricGlyphRun {
         }
         int save = canvas.save();
         canvas.translate(left, top + translationY);
+        float cx = (right - left) * 0.5f;
+        float cy = (bottom - top) * 0.5f;
         if (scaleX != 1f || scaleY != 1f) {
-            canvas.scale(scaleX, scaleY, (right - left) * 0.5f, (bottom - top) * 0.5f);
+            canvas.scale(scaleX, scaleY, cx, cy);
+        }
+        if (Math.abs(focusRotation) > 0.05f) {
+            canvas.rotate(focusRotation, cx, cy);
         }
         drawContent(canvas, Math.min(1f, alpha));
         canvas.restoreToCount(save);
@@ -557,6 +620,22 @@ final class LyricGlyphRun {
         paint.setMaskFilter(blurRadiusPx > 0.01f
                 ? SPText.obtainSharedBlurMask(blurRadiusPx)
                 : null);
+        // Once the whole word is behind the scan front, skip the per-letter boundary checks.
+        if (count > 0 && perLetterScanFrontPx >= perLetterEndPx[count - 1] + perLetterFeatherPx) {
+            paint.setShader(null);
+            for (int i = 0; i < count; i++) {
+                paint.setColor(perLetterColors[i]);
+                applyViewAlpha(paint, viewAlpha);
+                if (useGlyphPositions) {
+                    drawLetterGlyphsRange(canvas, textX, glyphBase, paint, letterGlyphStarts,
+                            i, i + 1, byLetter);
+                } else {
+                    drawLetterTextRange(canvas, textX, baseline, paint, i, i + 1);
+                }
+            }
+            paint.setMaskFilter(null);
+            return;
+        }
         int letter = 0;
         while (letter < count) {
             if (perLetterScanFrontPx <= perLetterStartPx[letter]) {
@@ -587,9 +666,8 @@ final class LyricGlyphRun {
                 continue;
             }
             // The scan front is crossing this letter: fade from waiting colour to its hue.
-            LinearGradient shader = new LinearGradient(
-                    frontX - featherDrawPx, 0f, frontX, 0f,
-                    perLetterColors[letter], textColor, Shader.TileMode.CLAMP);
+            LinearGradient shader = obtainPerLetterShader(
+                    perLetterColors[letter], textColor, frontX, featherDrawPx);
             paint.setColor(0xFFFFFFFF);
             paint.setShader(shader);
             applyViewAlpha(paint, viewAlpha);
@@ -604,6 +682,31 @@ final class LyricGlyphRun {
         }
         paint.setShader(null);
         paint.setMaskFilter(null);
+    }
+
+    @NonNull
+    private LinearGradient obtainPerLetterShader(int fromColor,
+                                                 int toColor,
+                                                 float frontX,
+                                                 float featherDrawPx) {
+        LinearGradient shader = perLetterShader;
+        if (shader == null || perLetterShaderFromColor != fromColor || perLetterShaderToColor != toColor
+                || Float.isNaN(perLetterShaderFeatherDrawPx)
+                || Math.abs(perLetterShaderFeatherDrawPx - featherDrawPx) > 0.01f) {
+            shader = new LinearGradient(-featherDrawPx, 0f, 0f, 0f,
+                    fromColor, toColor, Shader.TileMode.CLAMP);
+            perLetterShader = shader;
+            perLetterShaderFromColor = fromColor;
+            perLetterShaderToColor = toColor;
+            perLetterShaderFeatherDrawPx = featherDrawPx;
+            perLetterShaderFrontX = Float.NaN;
+        }
+        if (Float.isNaN(perLetterShaderFrontX) || Math.abs(perLetterShaderFrontX - frontX) > 0.01f) {
+            REVEAL_SHADER_MATRIX.setTranslate(frontX, 0f);
+            shader.setLocalMatrix(REVEAL_SHADER_MATRIX);
+            perLetterShaderFrontX = frontX;
+        }
+        return shader;
     }
 
     /** Fallback for runs that cannot be drawn from shaped glyphs: each letter at its own x. */

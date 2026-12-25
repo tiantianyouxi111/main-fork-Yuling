@@ -22,6 +22,47 @@ internal class DisplaySettings(context: Context) {
         uiScalePercent=clamped
         store.edit().putInt("ui-scale-percent",clamped).commit()
     }
+    /** 设置、账户和播放控制气泡的液态玻璃材质；关闭后只保留原毛玻璃。 */
+    var liquidGlassEnabled by mutableStateOf(store.getBoolean("liquid-glass",true))
+        private set
+    fun setLiquidGlass(enabled: Boolean) {
+        if(liquidGlassEnabled==enabled) return
+        liquidGlassEnabled=enabled
+        store.edit().putBoolean("liquid-glass",enabled).apply()
+    }
+    /** 资料库首页布局：grid = 网格，wall = Rust 动态卡片墙面（原 Bravais 墙面）。 */
+    var homeLayout by mutableStateOf(store.getString("home-layout","wall")?: "wall")
+        private set
+    fun setHomeLayoutMode(mode: String) {
+        require(mode in setOf("grid","wall"))
+        if(homeLayout==mode) return
+        homeLayout=mode
+        store.edit().putString("home-layout",mode).apply()
+    }
+    /** 设备布局：空 = 尚未选择（启动时弹窗）；phone = 手机布局，tablet = 平板布局。 */
+    var deviceProfile by mutableStateOf(store.getString("device-profile","")?: "")
+        private set
+    fun updateDeviceProfile(profile: String) {
+        require(profile in setOf("phone","tablet"))
+        if(deviceProfile==profile) return
+        deviceProfile=profile
+        store.edit().putString("device-profile",profile).apply()
+    }
+    /** 网格首页顶部胶囊页签的显示开关（歌单/推荐/专辑/本地）。 */
+    private val homeTabShown = mutableStateMapOf(
+        "playlist" to store.getBoolean("home-tab-playlist", true),
+        "explore" to store.getBoolean("home-tab-explore", true),
+        "albums" to store.getBoolean("home-tab-albums", true),
+        "local" to store.getBoolean("home-tab-local", true),
+    )
+    fun homeTabVisible(id: String): Boolean = homeTabShown[id] ?: true
+    fun setHomeTabVisible(id: String, visible: Boolean) {
+        if (id !in homeTabShown) return
+        if (!visible && homeTabShown.values.count { it } <= 1) return
+        if (homeTabShown[id] == visible) return
+        homeTabShown[id] = visible
+        store.edit().putBoolean("home-tab-$id", visible).apply()
+    }
     var hdrEnabled by mutableStateOf(store.getBoolean("hdr-enabled",false))
         private set
     fun setHdr(enabled: Boolean) {
@@ -36,7 +77,7 @@ internal class DisplaySettings(context: Context) {
         centerMusicBarEnabled=enabled
         store.edit().putBoolean("center-music-bar",enabled).apply()
     }
-    /** 屏幕常亮：开着的时候只要屿灵在前台，屏幕就不会自己熄。 */
+    /** 屏幕常亮：开着的时候只要folia-xinxin在前台，屏幕就不会自己熄。 */
     var keepScreenOn by mutableStateOf(store.getBoolean("keep-screen-on",false))
         private set
     fun setStayAwake(enabled: Boolean) {

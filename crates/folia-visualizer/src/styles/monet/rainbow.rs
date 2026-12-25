@@ -88,11 +88,7 @@ pub(crate) fn color_at(scene: &Scene<'_>, offset: usize, ordinal: usize) -> Rgb 
     let raw = PALETTE[(offset.saturating_add(ordinal)) % PALETTE.len()];
     let bg = scene.theme.background;
     let luminance = 0.2126 * f32::from(bg.r) + 0.7152 * f32::from(bg.g) + 0.0722 * f32::from(bg.b);
-    if luminance > 150.0 {
-        raw.mix(Rgb::hex(0x1c1917), 0.26)
-    } else {
-        raw
-    }
+    if luminance > 150.0 { raw.mix(Rgb::hex(0x1c1917), 0.26) } else { raw }
 }
 
 /// One palette cycle starting at `offset`, already adapted to the theme.

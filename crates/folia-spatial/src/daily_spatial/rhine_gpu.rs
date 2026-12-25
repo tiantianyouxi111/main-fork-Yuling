@@ -11,11 +11,7 @@ const REACH: f32 = 5.;
 const HDR_HEADROOM: usize = 24;
 fn hdr_headroom(frame: &[f32]) -> f32 {
     let h = frame[RHINE + HDR_HEADROOM];
-    if h.is_finite() {
-        h.clamp(1., 10000.)
-    } else {
-        1.
-    }
+    if h.is_finite() { h.clamp(1., 10000.) } else { 1. }
 }
 // Finite source footprint, then a broad 40..70 degree feathered forward beam.
 // Match areaGlassLight: distance expands the footprint, never a parallel tube.

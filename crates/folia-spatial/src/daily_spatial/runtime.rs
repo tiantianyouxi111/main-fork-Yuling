@@ -73,11 +73,7 @@ impl Runtime {
         }
     }
     fn mode(&self) -> Spring {
-        if self.is_portrait {
-            self.portrait.common.mode
-        } else {
-            self.landscape.mode
-        }
+        if self.is_portrait { self.portrait.common.mode } else { self.landscape.mode }
     }
     fn portrait_for(&self, style: i32) -> bool {
         match style {

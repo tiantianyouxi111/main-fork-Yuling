@@ -58,7 +58,15 @@ impl<T: PartialEq> PartialEq for Queue<T> {
 
 impl<T> Default for Queue<T> {
     fn default() -> Self {
-        Self { items: Vec::new(), revision: 0, current: None, detached: None, origin: None, repeat: Repeat::Off, shuffle_history: Vec::new() }
+        Self {
+            items: Vec::new(),
+            revision: 0,
+            current: None,
+            detached: None,
+            origin: None,
+            repeat: Repeat::Off,
+            shuffle_history: Vec::new(),
+        }
     }
 }
 

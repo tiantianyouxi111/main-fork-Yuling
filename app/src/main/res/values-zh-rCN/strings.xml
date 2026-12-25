@@ -2,10 +2,10 @@
 <resources>
     <string name="permission_storage_title">允许访问音乐</string>
     <string name="permission_storage_category">本地音乐 · 文件访问</string>
-    <string name="permission_storage_return">授权后返回 屿灵，将自动继续。</string>
-    <string name="permission_storage_body">屿灵 会读取你指定的音乐目录，包括歌曲旁边的歌词文件。请在系统设置中允许访问所有文件。</string>
+    <string name="permission_storage_return">授权后返回 folia-xinxin，将自动继续。</string>
+    <string name="permission_storage_body">folia-xinxin 会读取你指定的音乐目录，包括歌曲旁边的歌词文件。请在系统设置中允许访问所有文件。</string>
     <string name="permission_storage_action">打开设置</string>
-    <string name="permission_storage_legacy_body">屿灵 会读取你指定的音乐目录，包括歌曲旁边的歌词文件。请允许存储访问。</string>
+    <string name="permission_storage_legacy_body">folia-xinxin 会读取你指定的音乐目录，包括歌曲旁边的歌词文件。请允许存储访问。</string>
     <string name="permission_storage_legacy_action">允许存储</string>
     <string name="permission_notification_body">通知用于在锁屏和通知栏保留播放控制。</string>
     <string name="permission_notification_action">允许通知</string>

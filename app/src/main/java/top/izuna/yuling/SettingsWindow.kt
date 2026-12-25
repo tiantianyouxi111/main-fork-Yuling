@@ -34,6 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -46,25 +47,30 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
 import top.izuna.yuling.bridge.FoliaBridge
+import top.izuna.yuling.bridge.SessionPhase
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import top.izuna.yuling.spatial.sceneInk
 import java.util.Locale
 import kotlin.math.roundToInt
 
 /** Settings typography and spacing are independent of the spatial scene's small atlas labels. */
 @Composable
-internal fun SettingsContents(bridge: FoliaBridge, dark: Boolean, interactive: Boolean, onDismiss: () -> Unit = {}) {
-    SettingsBody(bridge,dark,interactive,onDismiss)
+internal fun SettingsContents(bridge: FoliaBridge, dark: Boolean, interactive: Boolean, frost: FrostBackdrop? = null, onDismiss: () -> Unit = {}) {
+    SettingsBody(bridge,dark,interactive,frost,onDismiss)
 }
 
 @Composable
-private fun SettingsBody(bridge: FoliaBridge,dark: Boolean,interactive: Boolean, onDismiss: () -> Unit) {
+private fun SettingsBody(bridge: FoliaBridge,dark: Boolean,interactive: Boolean, frost: FrostBackdrop?, onDismiss: () -> Unit) {
     val activity = LocalContext.current as? android.app.Activity
     val app=FoliaApp.from(LocalContext.current)
+    val settingsScope=rememberCoroutineScope()
     val engine=app.audioEffects
     val settings=engine.settings
     val prefs=settings.value
     var section by remember {mutableStateOf("sound")}
-    val sections=remember {listOf("sound" to "声音","playback" to "播放","appearance" to "外观","stats" to "统计","advanced" to "高级","about" to "关于")}
+    val sections=remember {listOf("sound" to "声音","playback" to "播放","home" to "主页","appearance" to "外观","stats" to "统计","advanced" to "高级","about" to "关于")}
     var menu by remember {mutableStateOf<String?>(null)}
     LaunchedEffect(interactive) {if(!interactive) menu=null}
     BackHandler(menu!=null){menu=null}
@@ -76,24 +82,17 @@ private fun SettingsBody(bridge: FoliaBridge,dark: Boolean,interactive: Boolean,
     val languages=remember {listOf("system" to "跟随系统","zh-CN" to "简体中文","zh-TW" to "繁體中文","en" to "English","in" to "Bahasa Indonesia","vi" to "Tiếng Việt")}
     val ink=sceneInk(dark)
     val accent=MaterialTheme.colorScheme.primary
-    Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(12.dp)) {
-    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(12.dp),verticalAlignment=Alignment.Top) {
-        Column(Modifier.width(72.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
-            sections.forEach {(id,label)->
-                val active=section==id
-                val source=remember(id) {MutableInteractionSource()}
-                Box(Modifier.fillMaxWidth().height(44.dp)
-                    .background(if(active) accent.copy(alpha=.13f) else Color.Transparent,RoundedCornerShape(14.dp))
-                    .semantics {selected=active;contentDescription=label}
-                    .springPress().clickable(interactionSource=source,indication=null,role=Role.Tab) {
-                        if(section!=id) {section=id;menu=null}
-                    }.padding(horizontal=4.dp),contentAlignment=Alignment.Center) {
-                    WindowText(label,if(active) accent else ink.copy(alpha=.62f),14,
-                        if(active) FontWeight.SemiBold else FontWeight.Medium,lineHeight=20,
-                        maxLines=1,softWrap=false,overflow=TextOverflow.Ellipsis)
-                }
-            }
-        }
+    val phone=LocalDeviceLayout.current==DeviceLayout.PHONE
+    Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(if(phone) 8.dp else 12.dp)) {
+    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(if(phone) 8.dp else 12.dp),verticalAlignment=Alignment.Top) {
+        LiquidGlassSectionRail(
+            sections = sections,
+            selectedId = section,
+            dark = dark,
+            frost = frost,
+            phone = phone,
+            onSelect = { id -> if (section != id) { section = id; menu = null } },
+        )
         Column(Modifier.weight(1f)) {
             when(section) {
                 "sound" -> WindowGroup(null,dark) {
@@ -132,6 +131,51 @@ private fun SettingsBody(bridge: FoliaBridge,dark: Boolean,interactive: Boolean,
                     }
                     DownloadManagerCard(bridge = bridge, dark = dark, active = interactive)
                 }
+                "home" -> WindowGroup(null,dark) {
+                    SettingsDeviceProfileSlider(
+                        value = app.displaySettings.deviceProfile,
+                        dark = dark,
+                        frost = frost,
+                    ) { mode ->
+                        if (mode != app.displaySettings.deviceProfile) {
+                            app.displaySettings.updateDeviceProfile(mode)
+                            app.appearanceVersion++
+                        }
+                    }
+                    SettingsHomeLayoutSlider(
+                        value = app.displaySettings.homeLayout,
+                        dark = dark,
+                        frost = frost,
+                    ) { mode ->
+                        if (mode != app.displaySettings.homeLayout) {
+                            app.displaySettings.setHomeLayoutMode(mode)
+                            app.appearanceVersion++
+                        }
+                        // 当前曲库来源停在「本地」但本地没有任何歌曲、同时已有登录过的音乐平台时，
+                        // 点「网格」不应该只把空本地页铺成网格；自动切回音乐平台的歌单页，
+                        // 这样账户来源与资料库界面保持一致（只有音乐平台没有登录时才保留本地空态）。
+                        if (mode == "grid" && app.homeTab == "local") {
+                            settingsScope.launch {
+                                val switched = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        if (bridge.tracks().isNotEmpty()) return@runCatching false
+                                        val accounts = bridge.signedInAccounts()
+                                        if (accounts.isEmpty()) return@runCatching false
+                                        val current = bridge.sessionSnapshot()
+                                        val target = accounts.firstOrNull { it.provider == current.provider } ?: accounts.first()
+                                        current.phase == SessionPhase.SIGNED_IN && current.provider == target.provider ||
+                                            bridge.switchProvider(target.provider)
+                                    }.getOrDefault(false)
+                                }
+                                if (switched) {
+                                    app.selectHomeTab("playlists")
+                                    app.appearanceVersion++
+                                }
+                            }
+                        }
+                    }
+                    if (app.displaySettings.homeLayout == "grid") SettingsHomeTabToggles(app, dark)
+                }
                 "appearance" -> WindowGroup(null,dark) {
                     SettingsUiScaleSlider(
                         value = app.displaySettings.uiScalePercent,
@@ -143,8 +187,17 @@ private fun SettingsBody(bridge: FoliaBridge,dark: Boolean,interactive: Boolean,
                             }
                         },
                     )
+                    SettingsToggle(
+                        "液态玻璃",
+                        "设置、账户和播放控制按钮使用平面液态玻璃：透明毛玻璃、镜面高光与单层边框；低配机卡顿时可关闭",
+                        app.displaySettings.liquidGlassEnabled,
+                        dark,
+                    ) { enabled ->
+                        app.displaySettings.setLiquidGlass(enabled)
+                        app.appearanceVersion++
+                    }
                     SettingsToggle("HDR",null,app.displaySettings.hdrEnabled,dark,app.displaySettings::setHdr)
-                    SettingsToggle("屏幕常亮","开着时只要屿灵在前台，屏幕就不会自己熄灭",app.displaySettings.keepScreenOn,dark,app.displaySettings::setStayAwake)
+                    SettingsToggle("屏幕常亮","开着时只要folia-xinxin在前台，屏幕就不会自己熄灭",app.displaySettings.keepScreenOn,dark,app.displaySettings::setStayAwake)
                     SettingsToggle("播放条居中展开","展开时居中，收起为圆钮仍随握持贴边",app.displaySettings.centerMusicBarEnabled,dark,app.displaySettings::setCenterMusicBar)
                     SettingsToggle("点击空白处隐藏控制","歌词页轻点空白区域可手动隐藏或唤出控制栏",app.displaySettings.lyricsTapToHideEnabled,dark,app.displaySettings::setLyricsTapToHide)
                     SettingsToggle("歌词页自动隐藏控制","播放时无操作自动隐藏浮层（横屏莫奈保留封面卡）",app.displaySettings.lyricsAutoHideEnabled,dark,app.displaySettings::setLyricsAutoHide)
@@ -290,21 +343,23 @@ private fun SettingsBody(bridge: FoliaBridge,dark: Boolean,interactive: Boolean,
 @Composable
 internal fun WindowGroup(title: String?,dark: Boolean,content: @Composable ColumnScope.()->Unit) {
     val ink=sceneInk(dark)
-    Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(9.dp)) {
+    val phone=LocalDeviceLayout.current==DeviceLayout.PHONE
+    Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(if(phone) 7.dp else 9.dp)) {
         if(!title.isNullOrEmpty()) BasicText(title,Modifier.padding(start=3.dp),style=TextStyle(
             color=ink.copy(alpha=.58f),fontSize=12.sp,lineHeight=18.sp,fontWeight=FontWeight.SemiBold,letterSpacing=1.sp))
         Column(Modifier.fillMaxWidth()
-            .background(MaterialTheme.colorScheme.onSurface.copy(alpha=.045f),RoundedCornerShape(20.dp))
-            .padding(horizontal=16.dp,vertical=8.dp),content=content)
+            .background(MaterialTheme.colorScheme.onSurface.copy(alpha=.045f),RoundedCornerShape(if(phone) 18.dp else 20.dp))
+            .padding(horizontal=if(phone) 12.dp else 16.dp,vertical=if(phone) 6.dp else 8.dp),content=content)
     }
 }
 
 @Composable
 private fun SettingsToggle(title: String,detail: String?,checked: Boolean,dark: Boolean,change: (Boolean)->Unit) {
     val ink=sceneInk(dark)
-    Row(Modifier.fillMaxWidth().heightIn(min=64.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-        Column(Modifier.weight(1f).padding(vertical=10.dp),verticalArrangement=Arrangement.spacedBy(3.dp)) {
-            WindowText(title,ink,15,FontWeight.Medium,lineHeight=22)
+    val phone=LocalDeviceLayout.current==DeviceLayout.PHONE
+    Row(Modifier.fillMaxWidth().heightIn(min=if(phone) 56.dp else 64.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.weight(1f).padding(vertical=if(phone) 8.dp else 10.dp),verticalArrangement=Arrangement.spacedBy(3.dp)) {
+            WindowText(title,ink,if(phone) 14 else 15,FontWeight.Medium,lineHeight=if(phone) 20 else 22)
             if(detail!=null) WindowText(detail,ink.copy(alpha=.55f),12,lineHeight=18)
         }
         GlassSwitch(checked=checked,onCheckedChange=change,modifier=Modifier.semantics {contentDescription=title})
@@ -315,8 +370,9 @@ private fun SettingsToggle(title: String,detail: String?,checked: Boolean,dark: 
 private fun SettingsActionRow(title: String, detail: String?, action: String, dark: Boolean, onClick: () -> Unit) {
     val ink=sceneInk(dark)
     val accent=MaterialTheme.colorScheme.primary
+    val phone=LocalDeviceLayout.current==DeviceLayout.PHONE
     val interaction=remember {MutableInteractionSource()}
-    Row(Modifier.fillMaxWidth().heightIn(min=64.dp)
+    Row(Modifier.fillMaxWidth().heightIn(min=if(phone) 56.dp else 64.dp)
         .semantics(mergeDescendants=true) {contentDescription="$title，$action"}
         .springPress().clickable(interactionSource=interaction,indication=null,role=Role.Button,onClick=onClick),
         verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
@@ -353,6 +409,126 @@ private fun QualitySnapSlider(value: String,options: List<Pair<String,String>>,d
             modifier=Modifier.padding(top=6.dp,bottom=4.dp),
             onSelect={i-> options.getOrNull(i)?.first?.let(onSelect) },
         )
+    }
+}
+
+/** 资料库界面：网格 / Bravais 墙面 分段胶囊切换（对齐 Folia 设置页样式），切换后主页立即重建。 */
+@Composable
+private fun SettingsDeviceProfileSlider(value: String,dark: Boolean,frost: FrostBackdrop?,onSelect: (String)->Unit) {
+    val ink=sceneInk(dark)
+    val options=listOf("phone" to "手机","tablet" to "平板")
+    Row(
+        Modifier.fillMaxWidth().padding(vertical=8.dp),
+        verticalAlignment=Alignment.CenterVertically,
+        horizontalArrangement=Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            Modifier.weight(1f),
+            verticalAlignment=Alignment.CenterVertically,
+            horizontalArrangement=Arrangement.spacedBy(5.dp),
+        ) {
+            WindowText("设备布局",ink,15,FontWeight.Medium,lineHeight=22,maxLines=1,softWrap=false)
+            SettingsInfoDot(ink.copy(alpha=.42f))
+        }
+        LiquidGlassSegmentedControl(
+            options = options,
+            selected = value,
+            dark = dark,
+            frost = frost,
+            controlDescription = "设备布局",
+            onSelect = { if (it != value) onSelect(it) },
+            width = 104.dp,
+        )
+    }
+}
+
+@Composable
+private fun SettingsHomeLayoutSlider(value: String,dark: Boolean,frost: FrostBackdrop?,onSelect: (String)->Unit) {
+    val ink=sceneInk(dark)
+    val options=listOf("grid" to "网格","wall" to "Bravais 墙面")
+    Row(
+        Modifier.fillMaxWidth().padding(vertical=8.dp),
+        verticalAlignment=Alignment.CenterVertically,
+        horizontalArrangement=Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            Modifier.weight(1f),
+            verticalAlignment=Alignment.CenterVertically,
+            horizontalArrangement=Arrangement.spacedBy(5.dp),
+        ) {
+            WindowText("资料库界面",ink,15,FontWeight.Medium,lineHeight=22,maxLines=1,softWrap=false)
+            SettingsInfoDot(ink.copy(alpha=.42f))
+        }
+        LiquidGlassSegmentedControl(
+            options = options,
+            selected = value,
+            dark = dark,
+            frost = frost,
+            controlDescription = "资料库界面",
+            onSelect = onSelect,
+            width = 144.dp,
+            weights = listOf(1f, 1.75f),
+        )
+    }
+}
+
+@Composable
+private fun SettingsInfoDot(color: Color) {
+    Canvas(Modifier.size(15.dp)) {
+        val stroke=1.2.dp.toPx()
+        val cx=size.width*.5f
+        val cy=size.height*.5f
+        drawCircle(color,radius=size.minDimension*.42f,center=Offset(cx,cy),style=Stroke(stroke))
+        drawCircle(color,radius=stroke*.78f,center=Offset(cx,size.height*.31f))
+        drawLine(color,Offset(cx,size.height*.47f),Offset(cx,size.height*.69f),stroke*1.2f,StrokeCap.Round)
+    }
+}
+
+/** 顶部胶囊入口：控制网格首页页签显示，至少保留一个。 */
+@Composable
+private fun SettingsHomeTabToggles(app: FoliaApp, dark: Boolean) {
+    val ink=sceneInk(dark)
+    val accent=MaterialTheme.colorScheme.primary
+    val tabs=listOf("playlist" to "歌单","explore" to "推荐","albums" to "专辑","local" to "本地")
+    val shown=tabs.count { app.displaySettings.homeTabVisible(it.first) }
+    Column(Modifier.fillMaxWidth().padding(top=8.dp,bottom=4.dp)) {
+        WindowText("顶部胶囊入口",ink,15,FontWeight.Medium,lineHeight=22)
+        WindowText("控制网格首页顶部显示哪些页签",ink.copy(alpha=.55f),12,lineHeight=18,modifier=Modifier.padding(top=2.dp))
+        Column(Modifier.padding(top=10.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+            tabs.chunked(2).forEach { rowTabs ->
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                    rowTabs.forEach { (id,label) ->
+                        val checked=app.displaySettings.homeTabVisible(id)
+                        // 未勾选的项随时可以勾上；只有最后一个已勾选项不能取消。
+                        val enabled=!checked || shown>1
+                        val interaction=remember(id) {MutableInteractionSource()}
+                        Row(
+                            Modifier.weight(1f).height(38.dp)
+                                .background(if(checked) accent.copy(alpha=.16f) else ink.copy(alpha=.05f),RoundedCornerShape(12.dp))
+                                .then(if(checked) Modifier.border(1.dp,accent.copy(alpha=.55f),RoundedCornerShape(12.dp)) else Modifier)
+                                .clickable(interactionSource=interaction,indication=null,enabled=enabled) {
+                                    val next=!checked
+                                    app.displaySettings.setHomeTabVisible(id,next)
+                                    // 这里只控制页签入口是否显示，不改变当前曲库来源/当前页签。
+                                    app.appearanceVersion++
+                                }
+                                .padding(horizontal=10.dp),
+                            verticalAlignment=Alignment.CenterVertically,
+                            horizontalArrangement=Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(
+                                Modifier.size(18.dp).background(if(checked) accent else ink.copy(alpha=.14f),RoundedCornerShape(5.dp)),
+                                contentAlignment=Alignment.Center,
+                            ) {
+                                if(checked) WindowText("✓",MaterialTheme.colorScheme.background,12,FontWeight.Bold,lineHeight=12)
+                            }
+                            WindowText(label,if(enabled) ink.copy(alpha=if(checked) 1f else .78f) else ink.copy(alpha=.35f),13,
+                                if(checked) FontWeight.SemiBold else FontWeight.Medium,lineHeight=19)
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

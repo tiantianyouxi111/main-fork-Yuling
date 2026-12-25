@@ -132,7 +132,7 @@ internal object PerfLog {
         }
         val rate = displayRefreshRate(context)
         return buildString {
-            append("屿灵 v").append(BuildConfig.VERSION_NAME).append(" · 性能日志\n")
+            append("folia-xinxin v").append(BuildConfig.VERSION_NAME).append(" · 性能日志\n")
             append(Build.MANUFACTURER).append(' ').append(Build.MODEL)
             append(" · Android ").append(Build.VERSION.RELEASE)
             if (rate > 1f) append(String.format(Locale.US, " · 屏幕 %.0f Hz", rate))
@@ -144,7 +144,7 @@ internal object PerfLog {
         val text = summary(context)
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
-            putExtra(Intent.EXTRA_SUBJECT, "屿灵性能日志 v${BuildConfig.VERSION_NAME}")
+            putExtra(Intent.EXTRA_SUBJECT, "folia-xinxin性能日志 v${BuildConfig.VERSION_NAME}")
             putExtra(Intent.EXTRA_TEXT, text)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }

@@ -60,6 +60,14 @@ public class SPText extends View {
     private long revealScanColorLong = 0L;
     private float revealScanFrontPx = 0f;
     private float revealScanFeatherPx = 1f;
+    private static final android.graphics.Matrix REVEAL_SHADER_MATRIX = new android.graphics.Matrix();
+    @Nullable
+    private LinearGradient revealShader;
+    private boolean revealShaderWide;
+    private long revealShaderFrom;
+    private long revealShaderTo;
+    private float revealShaderFeatherPx = Float.NaN;
+    private float revealShaderFrontX = Float.NaN;
 
     @Nullable
     private BlurMaskFilter cachedBlurMask;
@@ -441,26 +449,37 @@ public class SPText extends View {
     private LinearGradient createRevealScanShader(float textX) {
         float scanFrontX = textX + (revealScanFrontPx * presentationTextScale);
         float scanFeatherPx = revealScanFeatherPx * presentationTextScale;
+        LinearGradient shader = revealShader;
         if (revealScanWide && textColorWide && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            return new LinearGradient(
-                    scanFrontX - scanFeatherPx,
-                    0f,
-                    scanFrontX,
-                    0f,
-                    revealScanColorLong,
-                    textColorLong,
-                    Shader.TileMode.CLAMP
-            );
+            if (shader == null || !revealShaderWide || revealShaderFrom != revealScanColorLong
+                    || revealShaderTo != textColorLong || Float.isNaN(revealShaderFeatherPx)
+                    || Math.abs(revealShaderFeatherPx - scanFeatherPx) > 0.01f) {
+                shader = new LinearGradient(-scanFeatherPx, 0f, 0f, 0f,
+                        revealScanColorLong, textColorLong, Shader.TileMode.CLAMP);
+                revealShaderWide = true;
+                revealShaderFrom = revealScanColorLong;
+                revealShaderTo = textColorLong;
+                revealShaderFeatherPx = scanFeatherPx;
+                revealShaderFrontX = Float.NaN;
+            }
+        } else if (shader == null || revealShaderWide || revealShaderFrom != revealScanColor
+                || revealShaderTo != textColor || Float.isNaN(revealShaderFeatherPx)
+                || Math.abs(revealShaderFeatherPx - scanFeatherPx) > 0.01f) {
+            shader = new LinearGradient(-scanFeatherPx, 0f, 0f, 0f,
+                    revealScanColor, textColor, Shader.TileMode.CLAMP);
+            revealShaderWide = false;
+            revealShaderFrom = revealScanColor;
+            revealShaderTo = textColor;
+            revealShaderFeatherPx = scanFeatherPx;
+            revealShaderFrontX = Float.NaN;
         }
-        return new LinearGradient(
-                scanFrontX - scanFeatherPx,
-                0f,
-                scanFrontX,
-                0f,
-                revealScanColor,
-                textColor,
-                Shader.TileMode.CLAMP
-        );
+        revealShader = shader;
+        if (Float.isNaN(revealShaderFrontX) || Math.abs(revealShaderFrontX - scanFrontX) > 0.01f) {
+            REVEAL_SHADER_MATRIX.setTranslate(scanFrontX, 0f);
+            shader.setLocalMatrix(REVEAL_SHADER_MATRIX);
+            revealShaderFrontX = scanFrontX;
+        }
+        return shader;
     }
 
     private void applyDrawPaintPresentationState() {

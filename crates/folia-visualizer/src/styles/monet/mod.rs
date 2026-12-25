@@ -6,9 +6,9 @@ mod long_note;
 mod motion;
 mod poster;
 mod preparation;
-pub(crate) mod rainbow;
 mod rail;
 mod rail_gpu;
+pub(crate) mod rainbow;
 pub use rail_gpu::{FilteredMask, MaskFilter, Pass as RailPass};
 mod row_shadow;
 mod spectrum;
@@ -21,8 +21,8 @@ pub use poster::{Cache, interaction, update};
 pub use spectrum::{
     active_bar_height, energy, envelope, pulse, sample_raw_spectrum_profile, sample_spectrum_profile, wave,
 };
-pub use text::{Shaped, shape};
 pub(crate) use text::Raster;
+pub use text::{Shaped, shape};
 
 /// Rasterized one-line label for other canvas styles (reuses Monet's font shaping and swash blitter).
 pub(crate) fn raster_line(text: &str, px: f32, color: iced_core::Color) -> Option<Raster> {

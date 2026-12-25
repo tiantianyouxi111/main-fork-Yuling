@@ -158,13 +158,12 @@ android {
         targetSdk = libs.versions.targetSdk.get().toInt()
         versionCode = configuredVersionCode
         versionName = configuredVersionName
-        val updateSource = providers.gradleProperty("YULING_UPDATE_SOURCE").orNull.orEmpty()
-        buildConfigField("String", "UPDATE_SOURCE", "\"${updateSource.replace("\\", "\\\\").replace("\"", "\\\"")}\"")
-        // 运行时读这一份：BuildConfig 的常量会被编译器内联，增量构建下曾把空的旧值折进字节码，
-        // 结果包里有地址、界面上却写「未配置」。资源字符串不参与内联，每次合并都是最新的。
-        resValue("string", "update_source", updateSource.ifBlank { "none" })
+        // 更新源固定为folia-xinxin自己的 GitHub Releases，不再跟随上游或读取外部清单。
+        val updateSource = "https://github.com/tiantianyouxi111/main-fork-Yuling/releases"
+        buildConfigField("String", "UPDATE_SOURCE", "\"$updateSource\"")
+        resValue("string", "update_source", updateSource)
         ndk { abiFilters += targetAbi }
-        manifestPlaceholders["appLabel"] = "屿灵"
+        manifestPlaceholders["appLabel"] = "folia-xinxin"
     }
     val storePath = releaseProperty("RELEASE_STORE_FILE", "storeFile")
     val storePassword = releaseProperty("RELEASE_STORE_PASSWORD", "storePassword")
@@ -189,7 +188,9 @@ android {
             // Debug builds install side by side with the release build (different package id
             // and launcher label) instead of trying to overwrite it.
             applicationIdSuffix = ".debug"
-            manifestPlaceholders["appLabel"] = "屿灵 Debug"
+            // 正式对外显示名去掉「Debug」和版本号，桌面直接显示「folia-xinxin」；
+            // 包名仍保留 .debug 后缀，保证能覆盖安装旧版本并延续账号/数据与 App 内更新校验。
+            manifestPlaceholders["appLabel"] = "folia-xinxin"
         }
         release {
             isMinifyEnabled = false
