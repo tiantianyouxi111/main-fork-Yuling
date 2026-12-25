@@ -179,8 +179,18 @@ internal fun Modifier.frostedBackdrop(
             else -> if (dark) .14f else .11f
         }
     )
+    // Android 12 以下没有 RenderEffect 背景模糊，无法真正采样并模糊下层页面。
+    // 这时如果仍用半透明底色（尤其关闭液态玻璃时的 82%），底下的文字会直接清晰透出。
+    // 对低版本设备改用高不透明度的毛玻璃回退：关闭液态玻璃时接近实底，
+    // 开启液态玻璃时也压住背景文字，避免文字与面板内容重叠。
+    val hardwareBlurSupported = Build.VERSION.SDK_INT >= 31
     val fallback = MaterialTheme.colorScheme.surfaceContainer.copy(
-        alpha = if (lens) (if (phone) .48f else .34f) else .82f
+        alpha = when {
+            !hardwareBlurSupported && !lens -> if (phone) .985f else .975f
+            !hardwareBlurSupported -> if (phone) .96f else .94f
+            lens -> if (phone) .48f else .34f
+            else -> .82f
+        }
     )
     return onGloballyPositioned { position = it.positionInRoot() }.drawWithCache {
         // Clear lens: only a hair of blur so reflected background text stays legible. The
@@ -197,7 +207,7 @@ internal fun Modifier.frostedBackdrop(
         val sx = sample.width / width
         val sy = sample.height / height
         val relative = position - backdrop.position
-        val supported = Build.VERSION.SDK_INT >= 31
+        val supported = hardwareBlurSupported
         if (supported) filtered.renderEffect = BlurEffect(blurRadius * minOf(sx, sy), blurRadius * minOf(sx, sy), TileMode.Clamp)
         val glassW = size.width
         val glassH = size.height
