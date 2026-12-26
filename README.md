@@ -4,7 +4,7 @@
 <img src="docs/icon.png" width="120" alt="folia-xinxin">
 </div>
 
-folia-xinxin 是一款 Android 本地/在线音乐播放器，基于开源项目 **Folia-rust-android**（作者 Techuouo520，AGPL-3.0）二次开发。项目早期名为「屿灵（Yuling）」，0.5.76 起对外品牌统一为 **folia-xinxin**（当前版本 0.5.80），包名保持 `top.izuna.Yuling`。
+folia-xinxin 是一款 Android 本地/在线音乐播放器，基于开源项目 **Folia-rust-android**（作者 Techuouo520，AGPL-3.0）二次开发。项目早期名为「屿灵（Yuling）」，0.5.76 起对外品牌统一为 **folia-xinxin**（当前版本 0.5.81），分叉版 Android 包名改为 `top.izuna.forkyuling.foliaxinxin`。
 
 > 本项目是**第三方修改版**，与上游 Folia-rust / Folia-rust-android 的作者无隶属关系，也未获得其官方背书。上游名称与标识归上游作者所有，本项目不使用其名称、图标作为自身品牌。
 
@@ -18,7 +18,7 @@ folia-xinxin 是一款 Android 本地/在线音乐播放器，基于开源项目
 
 本仓库基于 Folia-rust-android 的 v0.1.2 源码快照（对应原版 0.1.0.24 功能面）修改，主要变更：
 
-1. **品牌**：应用名改为 `folia-xinxin`（早期为「屿灵」），applicationId 改为 `top.izuna.Yuling`，图标替换为自有设计；Kotlin 包命名空间（含 uniffi 绑定）统一改为 `top.izuna.yuling`，不再使用上游命名空间。
+1. **品牌**：应用名保持 `folia-xinxin`（早期为「屿灵」；分叉版包名自 0.5.81 起改为 `top.izuna.forkyuling.foliaxinxin`），图标替换为自有设计；Kotlin 包命名空间（含 uniffi 绑定）统一改为 `top.izuna.yuling`，不再使用上游命名空间。
 2. **移除两个在线音源**：波点音乐、汽水音乐在 Rust 内核层不再注册（删除 provider 与 feature），不是界面隐藏；曲库来源仅保留网易云、酷狗、QQ 音乐。
 3. **移除赞助条**：歌词页赞助卡片、多语言赞助文案、`sponsors.json` 全部删除。
 4. **关于页重做**：版本卡、设备架构 / 正式版标签、检查更新、更新源、包名与来源说明。
@@ -57,8 +57,8 @@ export LIBCLANG_PATH=$ANDROID_HOME/ndk/29.0.14206865/toolchains/llvm/prebuilt/li
 
 发布版与调试版的区别：
 
-- `Release`：包名 `top.izuna.Yuling`，非 debuggable，桌面名 `folia-xinxin`；
-- `Debug`：包名 `top.izuna.Yuling.debug`，桌面名同样为 `folia-xinxin`，仅本地调试使用。
+- `Release`：包名 `top.izuna.forkyuling.foliaxinxin`，非 debuggable，桌面名 `folia-xinxin`；
+- `Debug`：包名 `top.izuna.forkyuling.foliaxinxin.debug`，桌面名同样为 `folia-xinxin`，仅本地调试使用。
 
 签名通过环境变量或 `local.properties` 提供，**不要把 keystore 与口令提交到仓库**：
 

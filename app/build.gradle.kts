@@ -153,8 +153,8 @@ android {
     ndkVersion = ndkRevision
     buildToolsVersion = libs.versions.buildTools.get()
     defaultConfig {
-        // 独立包名：与上游屿灵（top.izuna.Yuling）长期并存安装，不互相覆盖。
-        applicationId = "top.izuna.mainyuling.foliaxinxin"
+        // 独立包名：与上游屿灵（top.izuna.Yuling）及旧版 folia-xinxin 并存安装，不互相覆盖。
+        applicationId = "top.izuna.forkyuling.foliaxinxin"
         minSdk = minimumSdk
         targetSdk = libs.versions.targetSdk.get().toInt()
         versionCode = configuredVersionCode
@@ -190,7 +190,7 @@ android {
             // and launcher label) instead of trying to overwrite it.
             applicationIdSuffix = ".debug"
             // 正式对外显示名去掉「Debug」和版本号，桌面直接显示「folia-xinxin」；
-            // 包名仍保留 .debug 后缀，保证能覆盖安装旧版本并延续账号/数据与 App 内更新校验。
+            // 包名保留 .debug 后缀，与 Release 并存安装。
             manifestPlaceholders["appLabel"] = "folia-xinxin"
         }
         release {
